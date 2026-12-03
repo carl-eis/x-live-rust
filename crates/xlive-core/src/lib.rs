@@ -5,6 +5,7 @@
 //! - [`sample`]: conversion between X-Live samples and other sample formats.
 //! - [`split`]: the split job.
 //! - [`merge`]: the merge job.
+//! - [`playback`]: a session as stereo audio, for listening.
 //! - [`scene`]: channel names from X32 scene files.
 //! - [`job`]: progress and cancelling.
 //! - [`names`]: safe and unique file names.
@@ -20,6 +21,7 @@ pub mod markers;
 pub mod merge;
 pub mod names;
 pub mod paths;
+pub mod playback;
 pub mod sample;
 pub mod scene;
 pub mod session;

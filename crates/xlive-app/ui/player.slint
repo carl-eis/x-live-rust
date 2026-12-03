@@ -1,0 +1,175 @@
+// The player bar on the Split tab: listens to the session chosen with its Play button.
+
+import { Button, ComboBox, Palette, Slider } from "std-widgets.slint";
+import { Label } from "common.slint";
+
+export global PlayerState {
+    // A session is loaded.
+    in property <bool> loaded;
+    in property <bool> playing;
+    // The loaded session, or what is happening.
+    in property <string> title;
+    // Its row in the session list, or -1.
+    in property <int> session-index: -1;
+    // In seconds.
+    in-out property <float> position;
+    in property <float> length;
+    // The seek bar is held, so the position isn't updated from playback.
+    in-out property <bool> dragging;
+    // From 0 to 100.
+    in-out property <float> volume: 80;
+    // "Ticked channels", then each channel or pair.
+    in property <[string]> listen;
+    in-out property <int> listen-index;
+
+    callback play-session(int);
+    callback play-pause();
+    callback stop();
+    // Moves by this many seconds.
+    callback skip(float);
+    // Goes to this many seconds.
+    callback seek(float);
+    callback volume-changed();
+    callback listen-changed();
+    callback close();
+
+    // `m:ss`, or `h:mm:ss` from an hour.
+    public pure function time(seconds: float) -> string {
+        let total = floor(max(0, seconds));
+        let hours = floor(total / 3600);
+        let minutes = mod(floor(total / 60), 60);
+        let secs = mod(total, 60);
+        let pad-secs = (secs < 10 ? "0" : "") + secs;
+        if (hours > 0) {
+            return hours + ":" + (minutes < 10 ? "0" : "") + minutes + ":" + pad-secs;
+        }
+        minutes + ":" + pad-secs
+    }
+}
+
+export component PlayerBar inherits Rectangle {
+    border-width: 1px;
+    border-color: Palette.border;
+    border-radius: 4px;
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            Label {
+                horizontal-stretch: 1;
+                text: PlayerState.title != "" ? PlayerState.title : "Press Play next to a session to listen to it.";
+                font-weight: PlayerState.loaded ? 600 : 400;
+                opacity: PlayerState.title != "" ? 1 : 0.7;
+                overflow: elide;
+            }
+
+            Label {
+                text: "Listen";
+            }
+
+            ComboBox {
+                width: 190px;
+                accessible-label: "Channels to listen to";
+                enabled: PlayerState.loaded;
+                model: PlayerState.listen;
+                current-index <=> PlayerState.listen-index;
+                selected => {
+                    PlayerState.listen-changed();
+                }
+            }
+
+            Label {
+                text: "Volume";
+            }
+
+            Slider {
+                width: 100px;
+                accessible-label: "Volume";
+                minimum: 0;
+                maximum: 100;
+                step: 5;
+                value <=> PlayerState.volume;
+                changed => {
+                    PlayerState.volume-changed();
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Button {
+                text: PlayerState.playing ? "Pause" : "Play";
+                width: 70px;
+                enabled: PlayerState.loaded;
+                clicked => {
+                    PlayerState.play-pause();
+                }
+            }
+
+            Button {
+                text: "Stop";
+                enabled: PlayerState.loaded;
+                clicked => {
+                    PlayerState.stop();
+                }
+            }
+
+            Button {
+                text: "-10 s";
+                accessible-label: "Back 10 seconds";
+                enabled: PlayerState.loaded;
+                clicked => {
+                    PlayerState.skip(-10);
+                }
+            }
+
+            Button {
+                text: "+10 s";
+                accessible-label: "Forward 10 seconds";
+                enabled: PlayerState.loaded;
+                clicked => {
+                    PlayerState.skip(10);
+                }
+            }
+
+            Label {
+                min-width: 56px;
+                horizontal-alignment: right;
+                text: PlayerState.time(PlayerState.position);
+            }
+
+            Slider {
+                horizontal-stretch: 1;
+                accessible-label: "Position";
+                enabled: PlayerState.loaded && PlayerState.length > 0;
+                minimum: 0;
+                maximum: max(PlayerState.length, 1);
+                step: 5;
+                value <=> PlayerState.position;
+                changed => {
+                    PlayerState.dragging = true;
+                }
+                released(value) => {
+                    PlayerState.dragging = false;
+                    PlayerState.seek(value);
+                }
+            }
+
+            Label {
+                min-width: 56px;
+                text: PlayerState.time(PlayerState.length);
+            }
+
+            Button {
+                text: "Close";
+                accessible-label: "Close the player";
+                enabled: PlayerState.loaded;
+                clicked => {
+                    PlayerState.close();
+                }
+            }
+        }
+    }
+}

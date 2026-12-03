@@ -17,6 +17,7 @@ use xlive_core::{APP_DISPLAY_NAME, paths};
 use super::generated::{JobState, MainWindow, SummaryDialog};
 use super::merge_tab::{self, MergeTab};
 use super::message::{self, Dialogs};
+use super::player::{self, Player};
 use super::split_tab::{self, SplitTab};
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
@@ -29,6 +30,7 @@ pub(crate) struct App {
     pub(crate) dialogs: Dialogs,
     pub(crate) split: SplitTab,
     pub(crate) merge: MergeTab,
+    pub(crate) player: Player,
     /// The one job that may run, split or merge.
     job: RefCell<Option<Job>>,
     /// The folder "Open output folder" in the summary opens.
@@ -74,6 +76,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
         dialogs: Dialogs::default(),
         split: SplitTab::default(),
         merge: MergeTab::default(),
+        player: Player::default(),
         job: RefCell::new(None),
         last_output: RefCell::default(),
         quitting: Cell::new(false),
@@ -82,6 +85,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
 
     connect_menu(&app, &ui);
     message::connect(&app);
+    player::connect(&app, &ui);
     split_tab::connect(&app, &ui);
     merge_tab::connect(&app, &ui);
     connect_summary(&app, &ui);
@@ -94,6 +98,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
     }
 
     ui.run()?;
+    player::close(&app);
     // Only still running if the event loop ended in an unusual way, such as Windows shutting down.
     app.stop_and_wait();
     split_tab::remember(&app, &ui);
