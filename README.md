@@ -8,39 +8,48 @@ and Midas M32.
 
 ## Status
 
-Early development: the app opens a window with empty Split and Merge tabs. **Splitting and merging
-don't work yet.** The library that reads and writes the X-Live format is in place, but the window
-doesn't use it. The [implementation plan](docs/01-plan.md) has the design, the X-Live file format
-and the phases.
+Early development: **splitting works, merging doesn't yet.** Splitting was tested on 16-channel
+console recordings of one take. Other channel counts, longer recordings (several takes) and markers
+were only tested on generated sessions. The [implementation plan](docs/01-plan.md) has the design, the
+X-Live file format, the phases, and what has and hasn't been checked.
 
 | Phase | Content | State |
 |---|---|---|
 | 0 | Project scaffold | Built |
 | 1 | X-Live and WAV format library | Built |
-| 2 | Split engine | Not started |
-| 3 | Split tab, presets, session renaming | Not started |
+| 2 | Split engine | Built |
+| 3 | Split tab, presets, session renaming | Built |
 | 4 | Channel names from scene files | Not started |
 | 5 | Merge | Not started |
 | 6 | Console checks and release | Not started |
 
+## Splitting
+
+1. Choose the `X_LIVE` folder of the SD card (or a copy of it), or a single session, and tick the
+   sessions.
+2. Choose and name the channels. "Stereo with next" makes one stereo file of two channels. **Save as**
+   keeps the channel setup as a preset.
+3. Choose the output folder and options, then press **Split**.
+
+Each session gets its own new folder, named by date, time and session name. Existing files are never
+overwritten. Cancelling keeps the sessions that are finished and removes the unfinished one.
+
+- Output is 8, 16, 24 (default) or 32-bit WAV, and RF64 for files over 4 GB.
+- Channels with a peak below the silence threshold are left out. The summary lists them.
+- Markers become cue points in each WAV, and `markers.txt` with the times in seconds.
+
+**Rename** changes a session's name (at most 16 characters) in its `SE_LOG.BIN`. It is the only
+function that writes to the recordings, and it asks first.
+
 ## Planned features
 
-**Split**
-
-- List every session in an `X_LIVE` folder and split several in one run
-- Choose and name channels, or read the names from an X32 scene file
-- Save channel setups as presets
-- Stereo pairs, 8/16/24/32-bit output, and skipping silent channels
-- Export session markers as WAV cue points and a text file
-- RF64 for files over 4 GB
+Channel names from an X32 scene file, and:
 
 **Merge**
 
 - Use WAVs with any file names: 16, 24 or 32-bit, mono or stereo
 - Pad short files with silence
 - Add a session name and markers
-
-An existing session can also be renamed.
 
 ## Building from source
 
@@ -54,12 +63,16 @@ cargo build --release    # target\release\xlive-rust.exe
 
 With [mise](https://mise.jdx.dev), `mise run ci` runs the same checks as CI.
 
-One test is skipped by default because it needs console recordings. It only reads them:
+Two tests are skipped by default because they need console recordings. They only read them; the second
+one also needs a folder for its output in `XLIVE_TEST_OUTPUT`:
 
 ```powershell
 $env:XLIVE_TEST_DATA = 'D:\path\to\X_LIVE'
-cargo test -p xlive-core -- --ignored
+$env:XLIVE_TEST_OUTPUT = 'E:\path\to\empty-folder'
+cargo test --release -p xlive-core -- --ignored
 ```
+
+Settings and presets are in `%APPDATA%\XLiveRust\config.json`.
 
 Logs are in `%LOCALAPPDATA%\XLiveRust\logs` (**Help > Open logs folder**). Set `XLIVE_LOG=debug` for
 more detail.

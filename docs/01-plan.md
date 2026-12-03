@@ -2,13 +2,16 @@
 
 ## 0. Progress
 
-As of 2026-12-03. Phase 0 is merged to `master`; phase 1 is on branch `feat/phase-1-format-library`.
+As of 2026-12-03. Phases 0 and 1 are merged to `master`; phases 2 and 3 are on branch
+`feat/phase-2-3-split`.
 
 | Phase | State |
 |---|---|
 | 0. Scaffold | **Built and checked locally.** Merged. On GitHub, format, clippy and tests passed; the release build was still running when this was written. |
-| 1. Format library | **Built and checked locally.** CI has not run on it yet. |
-| 2 to 6 | Not started |
+| 1. Format library | **Built and checked locally.** Merged. |
+| 2. Split engine | **Built and checked locally.** |
+| 3. Split tab | **Built and checked locally**, except opening the files in a DAW. |
+| 4 to 6 | Not started |
 
 **Phase 0, checked:** format, clippy, the one test (logging) and the release build pass. The release
 exe opens its window; both tabs, About and Quit work; it writes its log file. The exe is 14.5 MB, and
@@ -21,7 +24,7 @@ mode, and running on a PC without Rust. The app has no icon of its own yet.
 
 ```powershell
 $env:XLIVE_TEST_DATA = 'D:\Audio Production\XLive Recordings\X_LIVE'
-cargo test -p xlive-core -- --ignored
+cargo test -p xlive-core console_recordings_match -- --ignored
 ```
 
 **Phase 1, choices made:**
@@ -29,6 +32,46 @@ cargo test -p xlive-core -- --ignored
   audio can't be dropped silently.
 - The WAV writer writes integer formats only. Float is only read (for merge).
 - Session names are limited to printable ASCII.
+
+**Phase 2, checked:**
+- The "Done when" list. The 24-bit samples of all 16 channels of `5D094CD5` match both the C tool and
+  an independent Python script. The C tool was built with gcc in WSL, with a small header that stands
+  in for the Windows-only names. It opens `SE_LOG.BIN` for writing, so it only got a copy.
+- All 9 example sessions (2.7 GB) split in about 2 seconds on this PC. To write
+  them somewhere for a comparison:
+
+```powershell
+$env:XLIVE_TEST_DATA = 'D:\Audio Production\XLive Recordings\X_LIVE'
+$env:XLIVE_TEST_OUTPUT = 'E:\split-test'
+cargo test --release -p xlive-core console_recordings_split -- --ignored
+```
+
+**Phase 2, not checked:** speed on a hard disk or from an SD card, a real output over 4 GB, and a real
+full or FAT32 drive (only the error texts are tested).
+
+**Phase 2, choices made:**
+- A session that fails doesn't stop the others. The summary says what happened to each.
+- The free space check counts every selected channel, also with "skip silent" on, because silent files
+  are only deleted at the end. It covers the whole run, so it can refuse a run that would have fitted.
+- A channel without a name gives `01.wav`, or `Ch 01.wav` without numbers.
+- "Stereo with next" on a session's last channel gives a mono file and a note.
+- Markers past the end of the session are left out, with a note.
+
+**Phase 3, checked** in the release build, driven through Windows UI Automation:
+- All 9 sessions split in one run. The window answered within 26 ms throughout. `5D104E80` is reported
+  as all silent.
+- Python's `wave` module reads all 43 files.
+- The setup and a preset survive a restart. Saving, replacing, choosing and deleting a preset work.
+- Rename, on a copy: only name bytes change, a name that is too long is refused, and a read-only file
+  is explained.
+- Cancel and quitting during a split leave no `.part` files and keep the finished sessions.
+
+**Phase 3, not checked:** opening the files in a DAW, the Browse buttons, a real write-protected card,
+light mode, and the smallest window size.
+
+**Phase 3, choices made:**
+- Sessions and channels are side by side, not stacked as in §4, so both lists are long enough.
+- A settings file that can't be read is copied to `config.json.bad`, and the app starts with defaults.
 
 **Open question:** should merge convert sample rates? The plan refuses files that don't match (§2.5).
 
@@ -198,14 +241,14 @@ x32-sd-splitter-rust/
         session.rs        session ID, SE_LOG.BIN read/write, folder scan, rename
         wav/              chunk reader, WAV/RF64 writer, cue points, X-Live take header
         sample.rs         sample format conversion
-        split.rs          split job
+        split/            split job: the files to write, the copying, the report
         merge.rs          merge job
         scene.rs          channel names from .scn files
         markers.rs        marker text parsing and writing
         names.rs          safe, unique Windows file names
         config.rs         settings and presets (JSON, atomic save)
         job.rs            progress, cancel flag
-        logging.rs, paths.rs, error.rs
+        logging.rs, paths.rs
         fixtures.rs       generated sessions, for tests only
     xlive-app/            binary `xlive-rust`
       src/main.rs, src/ui/{mod,app,split_tab,merge_tab,files,message}.rs
@@ -324,7 +367,7 @@ checked when the branch is pushed to `carl-eis/x-live-rust`.
   re-encoding each `SE_LOG.BIN` gives identical bytes. The take header we would write matches each
   real one, apart from the filler in the JUNK area.
 
-### Phase 2: Split engine
+### Phase 2: Split engine (built)
 
 1. The split job: several sessions, channel selection, stereo pairs, bit depths, takes joined.
 2. Skip silent: track each output's peak while writing, then delete silent outputs at the end. This
@@ -340,7 +383,7 @@ checked when the branch is pushed to `carl-eis/x-live-rust`.
 - On one example session, the 24-bit samples match those from the C tool, or from an independent
   script if the C tool can't be built.
 
-### Phase 3: Split tab
+### Phase 3: Split tab (built, DAW check open)
 
 1. Session list, channel table, options, folder pickers, progress and summary.
 2. Settings and presets in `%APPDATA%\XLiveRust\config.json`; restore the last setup at start.
