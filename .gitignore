@@ -1,1 +1,22 @@
-sources/
+# Upstream C code, cloned for reference (see README.md)
+/sources/
+
+# Rust build output
+/target/
+**/*.rs.bk
+*.pdb
+
+# Logs
+*.log
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local tool overrides
+mise.local.toml
+.env

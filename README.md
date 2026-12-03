@@ -8,12 +8,13 @@ and Midas M32.
 
 ## Status
 
-Early development. **Splitting and merging don't work yet.** The
-[implementation plan](docs/01-plan.md) has the design, the X-Live file format and the phases.
+Early development: the app opens a window with empty Split and Merge tabs. **Splitting and merging
+don't work yet.** The [implementation plan](docs/01-plan.md) has the design, the X-Live file format
+and the phases.
 
 | Phase | Content | State |
 |---|---|---|
-| 0 | Project scaffold | Not started |
+| 0 | Project scaffold | Built; CI not yet run |
 | 1 | X-Live and WAV format library | Not started |
 | 2 | Split engine | Not started |
 | 3 | Split tab, presets, session renaming | Not started |
@@ -40,6 +41,27 @@ Early development. **Splitting and merging don't work yet.** The
 
 An existing session can also be renamed.
 
+## Building from source
+
+You need Windows, [Rust](https://rustup.rs) and the Visual Studio C++ build tools. rustup installs
+the toolchain named in `rust-toolchain.toml`.
+
+```powershell
+cargo run                # debug build, also logs to the console
+cargo build --release    # target\release\xlive-rust.exe
+```
+
+With [mise](https://mise.jdx.dev), `mise run ci` runs the same checks as CI.
+
+Logs are in `%LOCALAPPDATA%\XLiveRust\logs` (**Help > Open logs folder**). Set `XLIVE_LOG=debug` for
+more detail.
+
+| Folder | Content |
+|---|---|
+| `crates/xlive-core` | Everything except the window |
+| `crates/xlive-app` | The window (Slint) and the `xlive-rust` program |
+| `docs` | The plan |
+
 ## Reference sources
 
 This project re-implements two C programs by Patrick-Gilles Maillot, `X32Xlive_Wav.c` and
@@ -54,7 +76,7 @@ git -C sources/X32-Behringer checkout 73870aa103bde6d7f5fe6898e837188b1107b3ea
 
 ## Licence and credits
 
-GPL-3.0-or-later, like the C programs it is based on. Thanks to Patrick-Gilles Maillot for working
+[GPL-3.0-or-later](LICENSE), like the C programs it is based on. Thanks to Patrick-Gilles Maillot for working
 out and publishing the X-Live format. The interface uses [Slint](https://slint.dev) under its GPLv3
 option.
 

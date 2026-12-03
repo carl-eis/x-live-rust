@@ -1,0 +1,34 @@
+// Dialogs, drawn as sheets over the main window.
+
+import { Button } from "std-widgets.slint";
+import { Label, Sheet } from "common.slint";
+
+export global MessageDialog {
+    in-out property <bool> open;
+    in property <string> title;
+    in property <string> text;
+}
+
+export component MessageSheet inherits Sheet {
+    title: MessageDialog.title;
+    panel-width: 460px;
+    cancel => {
+        MessageDialog.open = false;
+    }
+
+    Label {
+        text: MessageDialog.text;
+        wrap: word-wrap;
+    }
+
+    HorizontalLayout {
+        alignment: end;
+        Button {
+            text: "OK";
+            primary: true;
+            clicked => {
+                MessageDialog.open = false;
+            }
+        }
+    }
+}

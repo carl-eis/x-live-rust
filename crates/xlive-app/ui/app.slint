@@ -1,0 +1,67 @@
+// The main window. The Rust side (src/ui/) fills in the properties and handles the callbacks;
+// this file only lays things out.
+
+import { TabWidget } from "std-widgets.slint";
+import { MessageDialog, MessageSheet } from "dialogs.slint";
+import { MergePage } from "merge.slint";
+import { SplitPage } from "split.slint";
+
+export { MessageDialog }
+
+export component MainWindow inherits Window {
+    callback quit();
+    callback open-logs();
+    callback about();
+
+    title: "X-Live Rust";
+    preferred-width: 980px;
+    preferred-height: 680px;
+    min-width: 800px;
+    min-height: 560px;
+
+    MenuBar {
+        Menu {
+            title: "File";
+            MenuItem {
+                title: "Quit";
+                activated => {
+                    root.quit();
+                }
+            }
+        }
+
+        Menu {
+            title: "Help";
+            MenuItem {
+                title: "Open logs folder";
+                activated => {
+                    root.open-logs();
+                }
+            }
+
+            MenuItem {
+                title: "About";
+                enabled: !MessageDialog.open;
+                activated => {
+                    root.about();
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        TabWidget {
+            Tab {
+                title: "Split";
+                SplitPage { }
+            }
+
+            Tab {
+                title: "Merge";
+                MergePage { }
+            }
+        }
+    }
+
+    if MessageDialog.open: MessageSheet { }
+}

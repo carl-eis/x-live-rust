@@ -1,0 +1,36 @@
+[package]
+name = "xlive-app"
+description = "X-Live Rust desktop app: splits and merges X-Live multitrack sessions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "xlive-rust"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+rfd = "0.17"
+# The winit backend with OpenGL and software renderers, so a machine without usable OpenGL
+# still gets a window.
+slint = { version = "~1.18", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "accessibility",
+] }
+tracing.workspace = true
+xlive-core.workspace = true
+
+[build-dependencies]
+slint-build = "~1.18"
+winresource = "0.1"
+
+[lints]
+workspace = true
