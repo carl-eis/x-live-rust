@@ -13,7 +13,7 @@ As of 2026-12-03. Phases 0 to 3 are merged to `master`; phases 4 to 6 are on bra
 | 3. Split tab | **Built and checked locally**, except opening the files in a DAW. Merged. |
 | 4. Scene names | **Built and checked locally**, except on a real `.scn` file from the console. |
 | 5. Merge | **Built and checked locally. Not done:** the X32 hasn't loaded a merged session yet. |
-| 6. Console checks and release | **Release workflow and README written. Not done:** every console check (`02-console-checks.md`), and a release. |
+| 6. Console checks and release | **v0.1.0 released** on 2026-12-03, with merge marked untested. **Not done:** every console check (`02-console-checks.md`). |
 
 **Phase 0, checked:** format, clippy, the one test (logging) and the release build pass. The release
 exe opens its window; both tabs, About and Quit work; it writes its log file. The exe is 14.5 MB, and
@@ -144,14 +144,17 @@ and the output **Browse** button.
 **Phase 6, done:**
 - `.github/workflows/release.yml`: on a `v*` tag it checks the tag against `Cargo.toml`, tests,
   builds, checks the exe names no Visual C++ runtime DLL (this check passes on the local build),
-  and attaches `xlive-rust.exe` to the release. It hasn't run yet: it only runs on a tag.
+  and attaches `xlive-rust.exe` to the release. It ran for `v0.1.0`: every step passed, and the
+  exe (16.7 MB) is attached to the release.
 - `.claude/commands/release.md`, adapted from `../rtsp-rust`. It stops before releasing while the
   first console check isn't recorded as passed.
 - The README: usage, screenshots (of generated demo sessions), limits, SmartScreen, licence and
   credits.
 - `02-console-checks.md`: the console checks to do, with room for the results.
+- Release `v0.1.0` (2026-12-03), at the merge of PR #4. You chose to release before any console
+  check, so the release notes say that merged sessions are untested on a console.
 
-**Phase 6, not checked:** every console check, the release workflow, and running the released exe
+**Phase 6, not checked:** every console check, and running the released exe
 on a PC without Rust or the Visual C++ redistributable.
 
 **Open question:** should merge convert sample rates? The plan refuses files that don't match (§2.5).
@@ -513,7 +516,7 @@ file exported from your console (see §7).
 - Take division is tested with a lowered take size.
 - Markers survive a round trip through `markers.txt`, to within one sample.
 
-### Phase 6: Console checks and release (release workflow and README built, console checks open)
+### Phase 6: Console checks and release (v0.1.0 released, console checks open)
 
 1. Check on the console, with a spare SD card:
    - a merged 8, 16 and 32 channel session loads and plays, with the right channels;

@@ -29,11 +29,11 @@ has the design, the X-Live file format, and what has and hasn't been checked; th
 | 3 | Split tab, presets, session renaming | Built |
 | 4 | Channel names from scene files | Built; not yet tried with a scene from a console |
 | 5 | Merge | Built; not yet tried on a console |
-| 6 | Console checks and release | Release workflow written; console checks to do |
+| 6 | Console checks and release | v0.1.0 released; console checks to do |
 
 ## Download
 
-When there is a release, `xlive-rust.exe` is attached to it on the
+`xlive-rust.exe` is attached to each release on the
 [releases page](https://github.com/carl-eis/x-live-rust/releases). It is one portable file for
 64-bit Windows 10 and 11: there is nothing to install, and it needs no other software. Put it
 anywhere and run it.
