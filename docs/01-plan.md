@@ -2,16 +2,18 @@
 
 ## 0. Progress
 
-As of 2026-12-03. Phases 0 and 1 are merged to `master`; phases 2 and 3 are on branch
-`feat/phase-2-3-split`.
+As of 2026-12-03. Phases 0 to 3 are merged to `master`; phases 4 to 6 are on branch
+`feat/phase-4-6-scene-merge-release`.
 
 | Phase | State |
 |---|---|
 | 0. Scaffold | **Built and checked locally.** Merged. On GitHub, format, clippy and tests passed; the release build was still running when this was written. |
 | 1. Format library | **Built and checked locally.** Merged. |
-| 2. Split engine | **Built and checked locally.** |
-| 3. Split tab | **Built and checked locally**, except opening the files in a DAW. |
-| 4 to 6 | Not started |
+| 2. Split engine | **Built and checked locally.** Merged. |
+| 3. Split tab | **Built and checked locally**, except opening the files in a DAW. Merged. |
+| 4. Scene names | **Built and checked locally**, except on a real `.scn` file from the console. |
+| 5. Merge | **Built and checked locally. Not done:** the X32 hasn't loaded a merged session yet. |
+| 6. Console checks and release | **Release workflow and README written. Not done:** every console check (`02-console-checks.md`), and a release. |
 
 **Phase 0, checked:** format, clippy, the one test (logging) and the release build pass. The release
 exe opens its window; both tabs, About and Quit work; it writes its log file. The exe is 14.5 MB, and
@@ -72,6 +74,85 @@ light mode, and the smallest window size.
 **Phase 3, choices made:**
 - Sessions and channels are side by side, not stacked as in §4, so both lists are long enough.
 - A settings file that can't be read is copied to `config.json.bad`, and the app starts with defaults.
+
+**Phase 4, checked:**
+- Tests on hand-written scene lines based on the upstream README: quoted, empty and unquoted names,
+  names with spaces, a missing closing quote, other `/ch/NN/config...` parameters, numbers outside
+  1 to 32, a BOM and Windows line ends. Mapping by source as the C tool does it, including a swapped
+  pair and channels the scene doesn't describe.
+- In the release build, driven through Windows UI Automation: **Names from scene...** fills the
+  table from a hand-written scene and explains the mapping, naming each channel matched by source.
+
+**Phase 4, not checked:** a real `.scn` file exported from the console (§7).
+
+**Phase 4, choices made:**
+- An empty name in the scene stays empty in the table, so the file is named by its number (`03.wav`,
+  or `Ch 03.wav` without numbers), as for any unnamed channel. The plan said `Ch 01`; with numbered
+  file names that would have given `01_Ch 01.wav`.
+- Names are taken as they are; the console already limits them to 12 characters.
+- Only the names change. Which channels are extracted, and the stereo pairs, stay as they were.
+- The note about routing is in the message shown after loading, not on the tab.
+- If a channel appears twice in a file, the first line counts.
+
+**Phase 5, checked:**
+- Each row of §2.5 has a test: channels filled up to 8, 16 or 32 and more than 32 refused; mixed
+  and unsupported sample rates refused; 16-bit widened, 32-bit integer and float reduced, float
+  clipping counted, 8-bit refused; padding to the longest file and to whole 32 KB blocks, empty
+  files refused; takes divided with a lowered take size, and more than 256 refused; the exact take
+  header and `SE_LOG.BIN`; folder and file names; session names; markers sorted, more than 100 and
+  past the end refused. The self-check rejects 8 kinds of damage, including a changed byte in the
+  JUNK filler, a lower-case file name and an extra file.
+- **The output matches `X32Wav_Xlive.c` byte for byte**, apart from the differences listed in §2.5.
+  A unit test compares with a fixture worked out from its source. The real C tool, built with gcc
+  in WSL, merged 5, 16 and 27 generated files with a name and markers, and an ignored test found
+  our `SE_LOG.BIN` and take identical to its output:
+
+```powershell
+# XLIVE_C_SESSION: a session the C tool wrote; its parent holds ch_1.wav onwards.
+$env:XLIVE_C_SESSION = 'C:\path\to\inputs\5D8390A9'
+cargo test -p xlive-core c_tool_session -- --ignored
+```
+
+- Splitting a generated session (16 channels, 3 takes, a stereo pair, markers) and merging the
+  result gives the same samples and markers.
+- On real data, in the release build through UI Automation: the 16 files split from `5D094B71`
+  were added with **Add files...**, named, given markers and merged, with the offer to use an
+  `X_LIVE` folder. The new take has exactly the console's audio bytes and header apart from the
+  JUNK filler, and `SE_LOG.BIN` the same channels, rate, take size and length. The settings kept
+  the output folder.
+
+**Phase 5, not checked:** the X32 loading a merged session (Phase 5 isn't done until it does),
+multiple takes against the C tool (that needs over 4 GB of output), speed on large inputs, a real
+full drive, input files over 4 GB, and in the GUI: **Remove**, **Up**, **Down**, **Load file...**
+and the output **Browse** button.
+
+**Phase 5, choices made:**
+- The session is built in `<ID>.part` in the output folder. An ID is skipped if either `<ID>` or
+  `<ID>.part` exists. Each take is flushed to the card before the self-check.
+- The self-check is stricter than the reader: our takes must have exactly our JUNK filler.
+- Markers are rounded to the nearest frame. The C tool truncates; rounding makes `markers.txt`
+  from a split give back the same frames. Markers must be before the end of the padded session.
+- Only mono and stereo files are accepted; 8-bit is refused (D8 lists 16, 24 and 32-bit).
+- Files added together are sorted by name, with numbers in numeric order (`ch_2` before `ch_10`),
+  because the file dialog doesn't keep the order they were clicked in. Up and Down change it.
+- The `X_LIVE` offer has three answers: use `X_LIVE` inside, use the folder as chosen, or cancel.
+- The session ID is the local time when **Merge** is pressed.
+- The file headers are read on the UI thread when files are added; the audio is only read by the
+  merge job.
+- Until the first console check passes, the Merge tab says that merged sessions are untested.
+
+**Phase 6, done:**
+- `.github/workflows/release.yml`: on a `v*` tag it checks the tag against `Cargo.toml`, tests,
+  builds, checks the exe names no Visual C++ runtime DLL (this check passes on the local build),
+  and attaches `xlive-rust.exe` to the release. It hasn't run yet: it only runs on a tag.
+- `.claude/commands/release.md`, adapted from `../rtsp-rust`. It stops before releasing while the
+  first console check isn't recorded as passed.
+- The README: usage, screenshots (of generated demo sessions), limits, SmartScreen, licence and
+  credits.
+- `02-console-checks.md`: the console checks to do, with room for the results.
+
+**Phase 6, not checked:** every console check, the release workflow, and running the released exe
+on a PC without Rust or the Visual C++ redistributable.
 
 **Open question:** should merge convert sample rates? The plan refuses files that don't match (§2.5).
 
@@ -242,7 +323,7 @@ x32-sd-splitter-rust/
         wav/              chunk reader, WAV/RF64 writer, cue points, X-Live take header
         sample.rs         sample format conversion
         split/            split job: the files to write, the copying, the report
-        merge.rs          merge job
+        merge/            merge job: input inspection, plan, writing, self-check
         scene.rs          channel names from .scn files
         markers.rs        marker text parsing and writing
         names.rs          safe, unique Windows file names
@@ -396,7 +477,7 @@ files open in a DAW, and presets survive a restart. Test Rename on a copy, never
 This is the first useful build. Tag it `v0.1.0` if you want an early release; that means doing the
 release workflow from Phase 6 now.
 
-### Phase 4: Scene names
+### Phase 4: Scene names (built, real scene file open)
 
 1. Parse `/ch/NN/config "name" icon colour source` lines, including empty and unquoted names.
 2. Map names as the C tool does: recorded channel *n* takes the name of the first console channel
@@ -409,7 +490,7 @@ Say so in the UI.
 **Done when:** tests pass on hand-written lines based on the upstream README, and on a real `.scn`
 file exported from your console (see §7).
 
-### Phase 5: Merge
+### Phase 5: Merge (built, console test open)
 
 1. Input inspection, channel assignment, and validation against the strict rules (§2.5).
 2. The merge job: convert, pad, interleave, divide into takes, write `SE_LOG.BIN` last. Build in a
@@ -432,7 +513,7 @@ file exported from your console (see §7).
 - Take division is tested with a lowered take size.
 - Markers survive a round trip through `markers.txt`, to within one sample.
 
-### Phase 6: Console checks and release
+### Phase 6: Console checks and release (release workflow and README built, console checks open)
 
 1. Check on the console, with a spare SD card:
    - a merged 8, 16 and 32 channel session loads and plays, with the right channels;
@@ -463,9 +544,9 @@ Rust or the Visual C++ redistributable.
 
 ## 7. Needed from you
 
-| What | Needed by |
-|---|---|
-| A `.scn` file exported from the console | Phase 4 |
-| A spare SD card and time at the console | Phase 5 (first load test), Phase 6 |
-| A session with a name and markers, ideally also one over 4 GB | As early as possible; Phase 6 at the latest |
-| Which DAW you use, to check cue points and RF64 | Phase 3 |
+| What | Needed by | State |
+|---|---|---|
+| A `.scn` file exported from the console | Phase 4 | Still needed |
+| A spare SD card and time at the console | Phase 5 (first load test), Phase 6 | Still needed; the checks are in `02-console-checks.md` |
+| A session with a name and markers, ideally also one over 4 GB | As early as possible; Phase 6 at the latest | Still needed |
+| Which DAW you use, to check cue points and RF64 | Phase 3 | Still needed |
