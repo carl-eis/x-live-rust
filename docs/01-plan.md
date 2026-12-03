@@ -1,5 +1,24 @@
 # 01: X-Live Rust, phased implementation plan
 
+## 0. Progress
+
+As of 2026-12-03, on branch `feat/phase-0-scaffold`.
+
+| Phase | State |
+|---|---|
+| 0. Scaffold | **Built and checked locally.** CI has not run, because the branch isn't pushed. |
+| 1. Format library | Not started. The format was checked against the 9 example recordings with throwaway scripts (§2). |
+| 2 to 6 | Not started |
+
+**Phase 0, checked:** format, clippy, the one test (logging) and the release build pass. The release
+exe opens its window; both tabs, About and Quit work; it writes its log file. The exe is 14.5 MB, and
+no Visual C++ runtime DLL names were found in it.
+
+**Phase 0, not checked:** CI, "Open logs folder", the startup error box, light mode, and running on a
+PC without Rust. The app has no icon of its own yet.
+
+**Open question:** should merge convert sample rates? The plan refuses files that don't match (§2.5).
+
 ## 1. Goal
 
 A basic Windows GUI app, written in Rust, for recordings made by the X-Live SD card expansion of
@@ -19,20 +38,21 @@ resampling, REAPER marker export, and joining a recording that continues on a se
 
 | # | Decision |
 |---|---|
-| D1 | **Keep the X-Live format; redesign the workflow.** Matching the C tools' options or output byte for byte is not a goal. |
+| D1 | **Keep the X-Live format; redesign the workflow.** Matching the C tools' options or output byte for byte is not a goal. The exception is the session layout that merge writes (D15). |
 | D2 | **Windows only.** Avoid needless OS-specific code, but don't build or test elsewhere. |
 | D3 | **GUI only.** All logic lives in a library crate, so a CLI could be added later. |
 | D4 | **Split in batches.** Open an `X_LIVE` folder or a single session, list the sessions, tick several, split in one run. |
 | D5 | Split options: choose and name channels, names from a scene file, 8/16/24/32-bit output (default 24), skip silent channels, stereo pairs. |
 | D6 | **One output folder per session**, named by date and time, plus the session name if it has one. |
 | D7 | Outputs over 4 GB use **RF64**; smaller ones are plain WAV. |
-| D8 | **Flexible merge input:** any file names, 16/24/32-bit, mono or stereo (a stereo file fills two adjacent channels). Short files are padded with silence. Mixed sample rates are refused. |
+| D8 | **Flexible merge input:** any file names, 16/24/32-bit, mono or stereo (a stereo file fills two adjacent channels). Short files are padded with silence. Mixed sample rates are refused. This is about input only; output is always strict (D15). |
 | D9 | Markers: enter or load them when merging; when splitting, export them as **cue points** in the WAVs and as **`markers.txt`** (seconds). |
 | D10 | An existing session can be renamed (writes to `SE_LOG.BIN`). |
 | D11 | **Named presets** for channel setups; the last setup is restored at start. |
 | D12 | Name: **X-Live Rust** (`xlive-rust.exe`; crates `xlive-core` and `xlive-app`). |
 | D13 | Licence: **GPL-3.0-or-later**, crediting Patrick-Gilles Maillot. Slint is used under its GPLv3 option. |
 | D14 | Delivery: **one portable exe** on a GitHub release. |
+| D15 | **Merged sessions must be fully compatible with the X32**, so the console can load and play them from the card. Merge writes only the strict format that `X32Wav_Xlive.c` writes (§2.5). Input that doesn't fit is converted, or refused with a reason. No option can produce anything else. |
 
 ### 1.2 Defaults chosen without asking
 
@@ -83,6 +103,7 @@ Each take has a 32 KB header, then interleaved audio (confirmed):
 | 0 | `RIFF`, file size - 8, `WAVE` |
 | 12 | `fmt `, 16, PCM (1), channels, rate, bytes/s, block align, 32 bits |
 | 36 | `JUNK`, 32716 |
+| 504 | Inside the JUNK area: a second `data`, data size |
 | 32760 | `data`, data size |
 | 32768 | Samples: 24 bits in the top 3 bytes of each 32-bit word, low byte 0 |
 
@@ -90,8 +111,10 @@ Each take has a 32 KB header, then interleaved audio (confirmed):
 - The C merge tool caps a take at `0xFFFF0000` data bytes. That value is a whole number of frames
   for 8, 16 and 32 channels.
 
-The C merge tool also writes a fake `data` header inside the JUNK area, at offset 512. We start
-without it. If the console refuses our sessions, try it first.
+The second `data` header at offset 504 is in all 9 console recordings and in the C merge tool's
+output, so merge always writes it. The rest of the JUNK area doesn't seem to matter: the C tool fills
+it with spaces, and the console leaves zeros or leftover data there. Merge uses spaces, like the C
+tool. Readers must skip JUNK by its size, not search for `data`.
 
 ### 2.3 What the example recordings cover
 
@@ -123,6 +146,33 @@ files. These need generated fixtures, plus the console checks in Phase 6.
 | Merge builds the session ID from UTC | Local time |
 | The window is blocked while working | Background thread with progress and Cancel |
 | Split follows take files until one is missing | Check takes against `SE_LOG.BIN`; a missing take is an error |
+
+### 2.5 Strict output rules for merge
+
+These rules come from `X32Wav_Xlive.c`, checked against the console recordings where possible. Every
+merged session must meet all of them.
+
+| Item | Rule | Input that doesn't fit |
+|---|---|---|
+| Channels | 8, 16 or 32 | Converted: silent channels fill up to the next size. More than 32 is refused. |
+| Sample rate | 44100 or 48000, the same for all files | Refused; version 1 does not resample |
+| Samples | PCM, 24 bits in the top 3 bytes of a 32-bit word, low byte 0 | Converted: 16-bit is widened; 32-bit integer and float are reduced to 24-bit. Other formats are refused. |
+| Length | Equal for all channels; audio in each take a multiple of 32 KB | Converted: padded with silence. Empty input is refused. |
+| Take size | At most `0xFFFF0000` data bytes, at most 256 takes | Converted: divided into takes. More than 256 is refused. |
+| Take header | The exact 32 KB layout in §2.2, including both `data` headers | Always written by the app. No RF64, cue points or other chunks. |
+| Names | Folder: 8 upper-case hex digits. Files: `SE_LOG.BIN`, and `00000001.WAV` onwards in hex | Always written by the app |
+| `SE_LOG.BIN` | The exact 2048-byte layout in §2.1, with values that match the takes | Always written by the app |
+| Session name | At most 16 ASCII characters, or empty | Refused until corrected |
+| Markers | At most 100, in order, inside the session | Sorted; otherwise refused |
+
+- **Where our output differs from the C tool's:** padding instead of trimming, a matching length in
+  `SE_LOG.BIN`, and local time (§2.4). The C tool writes `.wav` by default; we write `.WAV`, like the
+  console. All of these stay within the format the console itself records.
+- **Location:** the console recordings sit in a folder named `X_LIVE`. If the chosen output folder has
+  another name, the app offers to use an `X_LIVE` folder inside it.
+- **Self-check:** before a merged session gets its final name, the app reads it back and checks its
+  headers, sizes, names and `SE_LOG.BIN` against this table. If the check fails, the session is
+  removed and the error shown.
 
 ## 3. Architecture
 
@@ -224,22 +274,24 @@ Output  [E:\X_LIVE] [Browse]      [ Merge ]
 ```
 
 - Channels follow list order. Unused channels, up to the next of 8, 16 or 32, are silent.
-- Problems (mixed sample rates, more than 32 channels) appear in the list and disable Merge.
+- Each file shows what will be converted, for example `16-bit -> 24-bit`.
+- Input that can't be converted (§2.5) is marked with the reason and disables Merge.
 
 ## 5. Phases
 
 Each phase ends with `mise run ci` passing and something that can be checked.
 
-### Phase 0: Scaffold
+### Phase 0: Scaffold (built; CI not yet run)
 
-1. `git init`. Git-ignore `target/` and `sources/` (a nested clone), and record the upstream URL and
+1. Set up the repository. Git-ignore `target/` and `sources/` (a nested clone), and record the upstream URL and
    commit in the README.
-2. Copy and adapt the files in §3.1. Add `LICENSE` (GPL-3.0) and a README with credits.
+2. Copy and adapt the files in §3.1, except the settings store and file dialogs (Phase 3) and the
+   release workflow (Phase 6), which nothing uses yet. Add `LICENSE` (GPL-3.0) and a README with credits.
 3. Show an empty window with the two tabs. Set up logging and the fatal error box.
 4. Add the Windows CI workflow.
 
 **Done when:** `xlive-rust.exe` opens the window, and `fmt`, `clippy` and `test` pass locally. CI is
-checked once a GitHub repository exists.
+checked when the branch is pushed to `carl-eis/x-live-rust`.
 
 ### Phase 1: Format library
 
@@ -255,7 +307,8 @@ checked once a GitHub repository exists.
 - Unit tests cover the layouts in §2, including a truncated `SE_LOG.BIN` and bad sizes.
 - The RF64 switch is tested with a lowered size limit, not a 4 GB file.
 - An ignored test that reads the folder in `XLIVE_TEST_DATA` parses all 9 example sessions, and
-  re-encoding each `SE_LOG.BIN` gives identical bytes.
+  re-encoding each `SE_LOG.BIN` gives identical bytes. The take header we would write matches each
+  real one, apart from the filler in the JUNK area.
 
 ### Phase 2: Split engine
 
@@ -301,14 +354,23 @@ file exported from your console (see §7).
 
 ### Phase 5: Merge
 
-1. Input inspection, channel assignment and validation.
+1. Input inspection, channel assignment, and validation against the strict rules (§2.5).
 2. The merge job: convert, pad, interleave, divide into takes, write `SE_LOG.BIN` last. Build in a
    temporary folder and rename it at the end. If the session ID is taken, add 2 seconds.
+   Run the self-check (§2.5) before the rename.
 3. Markers from text or a file, separated by commas, spaces or new lines. At most 100, sorted;
    reject any past the end of the session.
-4. The Merge tab.
+4. **First console test:** put a small merged session on a card and play it on the X32. Do this before
+   building the tab.
+5. The Merge tab.
 
 **Done when:**
+- The X32 loads and plays a small merged session from the card. Until then, Phase 5 is not done.
+- Each row of §2.5 has a test: input is converted as described or refused, and the self-check rejects a
+  deliberately damaged session.
+- For the same input, the output matches that of `X32Wav_Xlive.c` byte for byte, apart from the
+  differences listed in §2.5. If the C tool can't be built, compare with a fixture worked out from its
+  source, and say so in the progress notes.
 - Splitting a session and merging the result gives the same samples, apart from padding.
 - Take division is tested with a lowered take size.
 - Markers survive a round trip through `markers.txt`, to within one sample.
@@ -335,7 +397,7 @@ Rust or the Visual C++ redistributable.
 
 | Risk | Response |
 |---|---|
-| The console rejects merged sessions | Test a small merged session on the console as soon as Phase 5 writes one, before building the tab. Compare its header with a real take, then try the C tool's extra `data` header (§2.2). |
+| The console rejects merged sessions | Test a small merged session on the console as soon as Phase 5 writes one, before building the tab. If it fails, compare it byte by byte with a console recording and with the C tool's output for the same input. Do not release merge until the console accepts it. |
 | Real multi-take sessions differ from the C code's description | Get a real one early if you can. Until then, multi-take support is verified only on generated data. |
 | "Skip silent" drops a channel that mattered | Adjustable threshold; the summary names every skipped channel and its peak; the source is untouched. |
 | A wrong write damages a recording | Only Rename writes to a source; it changes 16 bytes and asks first. |
@@ -346,7 +408,6 @@ Rust or the Visual C++ redistributable.
 
 | What | Needed by |
 |---|---|
-| GitHub repository name, and whether it is public | End of Phase 0 (for CI) |
 | A `.scn` file exported from the console | Phase 4 |
 | A spare SD card and time at the console | Phase 5 (first load test), Phase 6 |
 | A session with a name and markers, ideally also one over 4 GB | As early as possible; Phase 6 at the latest |
