@@ -3,15 +3,25 @@
 //! - [`session`]: session IDs, `SE_LOG.BIN`, and finding sessions in a folder.
 //! - [`wav`]: WAV and RF64 reading and writing, and the X-Live take header.
 //! - [`sample`]: conversion between X-Live samples and other sample formats.
+//! - [`split`]: the split job.
+//! - [`job`]: progress and cancelling.
+//! - [`names`]: safe and unique file names.
+//! - [`markers`]: markers as text.
+//! - [`config`]: settings and presets.
 //! - [`paths`]: standard per-user folders.
 //! - [`logging`]: rolling-file `tracing` setup and a panic hook.
 //!
-//! Split and merge follow in later phases (`docs/01-plan.md`).
+//! Merge follows in a later phase (`docs/01-plan.md`).
 
+pub mod config;
+pub mod job;
 pub mod logging;
+pub mod markers;
+pub mod names;
 pub mod paths;
 pub mod sample;
 pub mod session;
+pub mod split;
 pub mod wav;
 
 #[cfg(test)]

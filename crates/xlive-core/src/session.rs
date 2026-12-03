@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
 use chrono::{Datelike as _, NaiveDate, NaiveDateTime, Timelike as _};
@@ -367,6 +367,59 @@ fn open_take(
     })
 }
 
+/// Why a session can't be renamed.
+#[derive(Debug, thiserror::Error)]
+pub enum RenameError {
+    #[error("{SE_LOG_NAME} can't be used: {0}")]
+    Session(#[from] SessionError),
+    #[error(
+        "{SE_LOG_NAME} can't be changed. If this is an SD card, check its write-protect switch; \
+         otherwise check that the file isn't read-only. ({0})"
+    )]
+    Protected(#[source] io::Error),
+    #[error("could not write {SE_LOG_NAME}: {0}")]
+    Io(#[from] io::Error),
+    #[error("{SE_LOG_NAME} doesn't contain the new name after writing it. The card may be faulty")]
+    NotWritten,
+}
+
+/// Changes the name in a session's `SE_LOG.BIN`. Only the 16 bytes of the name are written, and they
+/// are read back to check them.
+pub fn rename(folder: &Path, name: SessionName) -> Result<(), RenameError> {
+    /// `ERROR_WRITE_PROTECT`, for which older Rust versions have no `ErrorKind`.
+    const WRITE_PROTECT: i32 = 19;
+    let write_error = |e: io::Error| match e.kind() {
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+            RenameError::Protected(e)
+        }
+        _ if e.raw_os_error() == Some(WRITE_PROTECT) => RenameError::Protected(e),
+        _ => RenameError::Io(e),
+    };
+
+    let path = folder.join(SE_LOG_NAME);
+    // Never write to something that isn't a valid SE_LOG.BIN.
+    read_log(&path)?;
+    let mut expected = fs::read(&path)?;
+    expected[NAME_AT..NAME_AT + NAME_BYTES].copy_from_slice(name.as_bytes());
+
+    let mut file = File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(write_error)?;
+    file.seek(SeekFrom::Start(NAME_AT as u64))?;
+    file.write_all(name.as_bytes()).map_err(write_error)?;
+    file.sync_all().map_err(write_error)?;
+
+    let mut written = Vec::new();
+    file.seek(SeekFrom::Start(0))?;
+    file.read_to_end(&mut written)?;
+    if written != expected {
+        return Err(RenameError::NotWritten);
+    }
+    Ok(())
+}
+
 /// A session folder that was found, usable or not.
 #[derive(Debug)]
 pub struct FoundSession {
@@ -406,8 +459,6 @@ fn looks_like_session(folder: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read as _;
-
     use super::*;
     use crate::fixtures::SessionFixture;
     use crate::wav::{TAKE_HEADER_BYTES, TakeHeader};
@@ -612,6 +663,57 @@ mod tests {
         let found = scan(&folder).unwrap();
         assert!(matches!(found[0].session, Err(SessionError::NoLog)));
         assert!(scan(&tmp.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn rename_changes_only_the_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fixture = SessionFixture {
+            markers: vec![5, 100],
+            name: "A longer name",
+            ..SessionFixture::default()
+        };
+        let folder = fixture.write(tmp.path());
+        let path = folder.join(SE_LOG_NAME);
+        let before = fs::read(&path).unwrap();
+
+        rename(&folder, SessionName::new("Short").unwrap()).unwrap();
+        let after = fs::read(&path).unwrap();
+        assert_eq!(after.len(), SE_LOG_BYTES);
+        assert_eq!(&after[1552..1568], b"Short\0\0\0\0\0\0\0\0\0\0\0");
+        assert_eq!(after[..1552], before[..1552]);
+        assert_eq!(after[1568..], before[1568..]);
+        assert_eq!(
+            Session::open(&folder).unwrap().log.name.to_string(),
+            "Short"
+        );
+        rename(&folder, SessionName::default()).unwrap();
+        assert!(Session::open(&folder).unwrap().log.name.is_empty());
+    }
+
+    #[test]
+    fn rename_refuses_protected_and_damaged_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = SessionFixture::default().write(tmp.path());
+        let path = folder.join(SE_LOG_NAME);
+        let name = SessionName::new("New").unwrap();
+        let before = fs::read(&path).unwrap();
+
+        let original = fs::metadata(&path).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).unwrap();
+        let result = rename(&folder, name);
+        fs::set_permissions(&path, original).unwrap();
+        assert!(matches!(result, Err(RenameError::Protected(_))));
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        fs::write(&path, [0; 2048]).unwrap();
+        assert!(matches!(
+            rename(&folder, name),
+            Err(RenameError::Session(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), [0; 2048]);
     }
 
     /// Only reads the folder, which must be an `X_LIVE` folder of console recordings. Run with
