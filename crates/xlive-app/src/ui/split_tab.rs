@@ -15,8 +15,8 @@ use xlive_core::session::{self, FoundSession, SeLog, Session, SessionName};
 use xlive_core::split::{self, ChannelSetup, MAX_CHANNELS, SplitError, SplitReport, SplitSettings};
 
 use super::app::{App, on_ui_thread};
-use super::generated::{ChannelRow, MainWindow, SessionRow, SplitState};
-use super::{files, message};
+use super::generated::{ChannelRow, MainWindow, PlayerState, SessionRow, SplitState};
+use super::{files, message, player};
 
 const BIT_DEPTHS: [u16; 4] = [8, 16, 24, 32];
 /// The entry above the presets, for when none is chosen.
@@ -33,7 +33,7 @@ pub(crate) struct SplitTab {
 }
 
 impl SplitTab {
-    fn channel_setup(&self) -> Vec<ChannelSetup> {
+    pub(super) fn channel_setup(&self) -> Vec<ChannelSetup> {
         let rows = self.channels.iter();
         rows.map(|row| ChannelSetup {
             extract: row.extract,
@@ -68,6 +68,11 @@ impl SplitTab {
                 self.channels.set_row_data(index, row);
             }
         }
+    }
+
+    /// The row of the session in `folder`, if it is listed.
+    pub(super) fn row_of(&self, folder: &Path) -> Option<usize> {
+        self.folders.borrow().iter().position(|f| f == folder)
     }
 
     fn selected_folders(&self) -> Vec<PathBuf> {
@@ -111,19 +116,37 @@ pub(crate) fn connect(app: &Rc<App>, ui: &MainWindow) {
         count_selected(&app);
     });
     on!(on_rename, |app, index| ask_new_name(&app, index));
-    on!(on_channels_changed, |app| app.split.update_right_sides());
+    on!(on_channels_changed, |app| {
+        app.split.update_right_sides();
+        player::channels_changed(&app);
+    });
     on!(on_select_channels, |app, extract| {
         let mut channels = app.split.channel_setup();
         for channel in &mut channels {
             channel.extract = extract;
         }
         app.split.show_channels(&channels);
+        player::channels_changed(&app);
     });
     on!(on_preset_chosen, |app| apply_preset(&app));
     on!(on_save_preset, |app| ask_preset_name(&app));
     on!(on_delete_preset, |app| delete_preset(&app));
     on!(on_names_from_scene, |app| names_from_scene(&app));
     on!(on_split, |app| start(&app));
+
+    let me = Rc::downgrade(app);
+    ui.global::<PlayerState>().on_play_session(move |index| {
+        let Some(app) = me.upgrade() else { return };
+        let index = index as usize;
+        let folder = app.split.folders.borrow().get(index).cloned();
+        if let (Some(folder), Some(row)) = (folder, app.split.sessions.row_data(index)) {
+            let title = match row.name.as_str() {
+                "" => row.title,
+                name => format!("{}   {name}", row.title).into(),
+            };
+            player::load(&app, folder, title);
+        }
+    });
 
     scan(app);
 }
@@ -203,8 +226,14 @@ fn apply_preset(app: &App) {
     let Some(name) = chosen_preset(&ui.global::<SplitState>()) else {
         return;
     };
-    if let Some(preset) = app.config.borrow().preset(&name) {
-        app.split.show_channels(&preset.channels);
+    let channels = app
+        .config
+        .borrow()
+        .preset(&name)
+        .map(|p| p.channels.clone());
+    if let Some(channels) = channels {
+        app.split.show_channels(&channels);
+        player::channels_changed(app);
     }
 }
 
@@ -329,6 +358,7 @@ fn show_sessions(app: &App, found: &[FoundSession], empty_text: &str) {
             .set_sessions_text(empty_text.into());
     }
     count_selected(app);
+    player::show_session_index(app);
 }
 
 fn session_row(found: &FoundSession) -> SessionRow {
@@ -436,7 +466,7 @@ fn rename(app: &App, folder: &Path, name: SessionName) {
     }
     tracing::info!(folder = %folder.display(), %name, "session renamed");
     // The list may have changed while the question was open.
-    let index = app.split.folders.borrow().iter().position(|f| f == folder);
+    let index = app.split.row_of(folder);
     if let Some(index) = index
         && let Some(mut row) = app.split.sessions.row_data(index)
     {
@@ -574,6 +604,7 @@ fn apply_scene(app: &App, scene: &Scene, path: &Path) {
         }
     }
     app.split.show_channels(&channels);
+    player::channels_changed(app);
     tracing::info!(file = %path.display(), count, "names taken from a scene");
 
     let file = path.file_name().unwrap_or_default().to_string_lossy();

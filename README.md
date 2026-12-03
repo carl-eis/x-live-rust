@@ -6,6 +6,7 @@ and Midas M32.
 - **Split** X-Live sessions into one WAV per channel or stereo pair, with channel names typed in,
   kept as presets, or taken from an X32 scene file.
 - **Merge** separate WAVs into a session the X-Live card can play.
+- **Listen** to a session before splitting it, with a seek bar, and choose which channels to hear.
 
 ![The Split tab](docs/images/split.png)
 
@@ -30,6 +31,7 @@ has the design, the X-Live file format, and what has and hasn't been checked; th
 | 4 | Channel names from scene files | Built; not yet tried with a scene from a console |
 | 5 | Merge | Built; not yet tried on a console |
 | 6 | Console checks and release | v0.1.0 released; console checks to do |
+| 7 | Playback on the Split tab | Built |
 
 ## Download
 
@@ -66,6 +68,18 @@ which you can still edit.
 **Rename** changes a session's name (at most 16 characters) in its `SE_LOG.BIN`. It is the only
 function that writes to the recordings, and it asks first.
 
+## Listening
+
+**Play** next to a session loads it into the player bar under the lists and starts playing it
+through the default Windows sound output. The bar has **Play**/**Pause**, **Stop**, **-10 s** and
+**+10 s**, a seek bar to jump anywhere (click or drag it, or use the arrow keys, Home and End),
+**Close**, and a volume slider.
+
+**Listen** chooses what you hear: the channels ticked in the channel table (the default), or a
+single channel or stereo pair, so you can find out what is on each channel before naming it.
+Single channels play in the middle and stereo pairs left and right; ticking channels or changing
+the pairs is heard at once. Playback only reads the recording.
+
 ## Merging
 
 ![The Merge tab](docs/images/merge.png)
@@ -94,7 +108,8 @@ half-written session.
 - No resampling: merged files must all be 44.1 kHz or all 48 kHz.
 - No dither when splitting to 16 or 8 bits.
 - A recording that continues on a second card can't be joined.
-- No playback and no REAPER marker export.
+- No REAPER marker export. Playback is for checking recordings: it uses the default sound output,
+  and changes the sample rate in a simple way if the output's differs from the session's.
 - Files over 4 GB need a drive formatted as exFAT or NTFS, not FAT32. The X-Live card itself never
   gets files over 4 GB.
 

@@ -2,8 +2,8 @@
 
 ## 0. Progress
 
-As of 2026-12-03. Phases 0 to 3 are merged to `master`; phases 4 to 6 are on branch
-`feat/phase-4-6-scene-merge-release`.
+As of 2026-12-03. Phases 0 to 6 are merged to `master`. Phase 7 (playback) is on branch
+`feat/session-playback`.
 
 | Phase | State |
 |---|---|
@@ -14,6 +14,7 @@ As of 2026-12-03. Phases 0 to 3 are merged to `master`; phases 4 to 6 are on bra
 | 4. Scene names | **Built and checked locally**, except on a real `.scn` file from the console. |
 | 5. Merge | **Built and checked locally. Not done:** the X32 hasn't loaded a merged session yet. |
 | 6. Console checks and release | **v0.1.0 released** on 2026-12-03, with merge marked untested. **Not done:** every console check (`02-console-checks.md`). |
+| 7. Playback | **Built and checked locally**, on a 48 kHz sound output only. |
 
 **Phase 0, checked:** format, clippy, the one test (logging) and the release build pass. The release
 exe opens its window; both tabs, About and Quit work; it writes its log file. The exe is 14.5 MB, and
@@ -157,6 +158,34 @@ and the output **Browse** button.
 **Phase 6, not checked:** every console check, and running the released exe
 on a PC without Rust or the Visual C++ redistributable.
 
+**Phase 7, checked:**
+- Tests on generated sessions: reading across three takes, seeking, stopping at the end, changing
+  44.1 kHz to 48 kHz, mixing a pair, a single channel and both together, and which channels pair up.
+- In the release build, through UI Automation, on the example recordings: **Play** starts a
+  session and the time moves with the clock; +10 s, Pause, Play, Stop, a click near the end of the
+  seek bar, playing to the end and playing again from the start; ticking and unticking channels
+  while playing; switching to another session; **Close**; quitting while loaded. The log shows the
+  sound output was used (48 kHz, 2 channels) and no errors.
+
+**Phase 7, not checked:** listening by ear (the checks show that the sound card took the audio, not
+how it sounded), a 44.1 kHz session or sound output on real hardware, a sound output with more than
+two channels, unplugging the output while playing, dragging the seek bar with the mouse, the
+**Listen** list and the volume slider in the GUI, and playing from an SD card.
+
+**Phase 7, choices made:**
+- **Play** is a button on each session row; the loaded row is highlighted. One session plays at a
+  time, and choosing another replaces it.
+- **Listen** plays the ticked channels of the channel table (the default), or any single channel
+  or stereo pair. Single channels play in the middle, pairs left and right. Several are turned down
+  by 1/√n so the sum clips less; the output is then clipped at full scale.
+- Audio is changed to the sound output's own rate with linear interpolation. Good enough to
+  check a recording, not for judging its sound.
+- A reader thread reads and mixes about 0.4 s ahead; the sound card's callback only takes from that
+  queue. A seek or a change of channels drops what was read ahead, so it is heard at once.
+- The sound output is paused when playback is paused, so it doesn't keep Windows awake.
+- The volume slider is squared (80 % is about -4 dB) and isn't saved.
+- The default Windows output is used, as it is when playback starts; there is no device choice.
+
 **Open question:** should merge convert sample rates? The plan refuses files that don't match (§2.5).
 
 ## 1. Goal
@@ -171,8 +200,9 @@ the Behringer X32 / Midas M32. It has two jobs:
 
 Both C programs are in `sources/X32-Behringer/`. The project scaffold comes from `../rtsp-rust`.
 
-**Not in version 1:** a command line, Linux or macOS builds, an installer, audio playback,
-resampling, REAPER marker export, and joining a recording that continues on a second SD card.
+**Not in version 1:** a command line, Linux or macOS builds, an installer, resampling (merge),
+REAPER marker export, and joining a recording that continues on a second SD card. Audio playback
+was also left out at first; Phase 7 adds it to the Split tab.
 
 ### 1.1 Decisions from the interview
 
@@ -327,6 +357,7 @@ x32-sd-splitter-rust/
         sample.rs         sample format conversion
         split/            split job: the files to write, the copying, the report
         merge/            merge job: input inspection, plan, writing, self-check
+        playback.rs       a session as stereo audio: reading, mixing, sample rate change
         scene.rs          channel names from .scn files
         markers.rs        marker text parsing and writing
         names.rs          safe, unique Windows file names
@@ -335,8 +366,8 @@ x32-sd-splitter-rust/
         logging.rs, paths.rs
         fixtures.rs       generated sessions, for tests only
     xlive-app/            binary `xlive-rust`
-      src/main.rs, src/ui/{mod,app,split_tab,merge_tab,files,message}.rs
-      ui/{app,split,merge,dialogs,common}.slint
+      src/main.rs, src/ui/{mod,app,split_tab,merge_tab,player,files,message}.rs
+      ui/{app,split,merge,player,dialogs,common}.slint
   docs/
   sources/                upstream C code, git-ignored
 ```
@@ -355,7 +386,8 @@ Cancel or an error removes that session's partial output. Sessions already finis
 
 **Crates:** `slint` and `slint-build` (~1.18), `rfd`, `anyhow`, `thiserror`, `serde`, `serde_json`,
 `directories`, `chrono`, `fs4` (free disk space), `tracing`, `tracing-subscriber`,
-`tracing-appender`, `winresource`, and `tempfile` for tests. WAV code is written by hand: we need
+`tracing-appender`, `winresource`, `cpal` (sound output, Phase 7; WASAPI, so no extra DLLs), and
+`tempfile` for tests. WAV code is written by hand: we need
 RF64, cue points and the X-Live header, and the parts we use are small.
 
 ### 3.1 What to take from `../rtsp-rust`
@@ -391,6 +423,9 @@ Preset  [Sunday band v] [Save as] [Delete]      [Names from scene...]
   5   [x]     Keys            [x]
   6    -      (right of 5)
 
+2026-08-09 09:30:02                     Listen [Ticked channels v]  Volume [---o-]
+[Play] [Stop] [-10 s] [+10 s]   0:15 [========o----------------] 0:39      [Close]
+
 Output [E:\Multitracks] [Browse]   Bits [24 v]   [x] Number file names
 [x] Skip silent channels below [-70] dBFS   [x] Export markers
 [ Split 2 sessions ]
@@ -400,6 +435,7 @@ Output [E:\Multitracks] [Browse]   Bits [24 v]   [x] Number file names
   ignored for that session and listed in the summary.
 - With "skip silent" on, a stereo pair is kept if either side has signal.
 - The finish summary lists each session's files, skipped channels, warnings and elapsed time.
+- Each session row has **Play**, which loads it into the player bar (Phase 7).
 
 **Merge tab**
 
@@ -533,6 +569,17 @@ file exported from your console (see §7).
 
 **Done when:** the console checks are recorded in `docs/`, and the released exe runs on a PC without
 Rust or the Visual C++ redistributable.
+
+### Phase 7: Playback (built, listening check open)
+
+1. `playback.rs` in the core: read a session from any frame across takes, mix the chosen channels
+   to stereo, and change the sample rate to the sound output's.
+2. The player bar on the Split tab: **Play** on each session row, play/pause, stop, ±10 s, a seek
+   bar, the time, **Listen** (ticked channels, or one channel or pair) and volume.
+3. A reader thread keeps a short queue filled; the sound card's callback never reads files.
+
+**Done when:** the core is tested on generated sessions with several takes and both sample rates,
+and a console recording plays, seeks and stops in the release build. Listen to one by ear.
 
 ## 6. Risks
 

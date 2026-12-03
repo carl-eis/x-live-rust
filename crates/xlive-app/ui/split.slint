@@ -2,6 +2,7 @@
 
 import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette } from "std-widgets.slint";
 import { ErrorText, JobState, Label, Row } from "common.slint";
+import { PlayerBar, PlayerState } from "player.slint";
 
 export struct SessionRow {
     selected: bool,
@@ -47,7 +48,7 @@ export global SplitState {
     callback sessions-changed();
     callback rename(int);
     callback select-channels(bool);
-    // A channel's "extract" or "stereo" changed.
+    // A channel's "extract", "stereo" or name changed.
     callback channels-changed();
     callback preset-chosen();
     callback save-preset();
@@ -99,50 +100,65 @@ component SessionList inherits VerticalLayout {
         ListView {
             width: parent.width - 2px;
             height: parent.height - 2px;
-            for row[index] in SplitState.sessions: HorizontalLayout {
+            for row[index] in SplitState.sessions: Rectangle {
                 height: 48px;
-                padding-left: 8px;
-                padding-right: 16px;
-                spacing: 8px;
-                VerticalLayout {
-                    alignment: center;
-                    CheckBox {
-                        enabled: row.usable;
-                        checked <=> row.selected;
-                        accessible-label: row.title;
-                        toggled => {
-                            SplitState.sessions-changed();
+                // The session in the player.
+                background: index == PlayerState.session-index ? Palette.selection-background.transparentize(0.75) : transparent;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 16px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        CheckBox {
+                            enabled: row.usable;
+                            checked <=> row.selected;
+                            accessible-label: row.title;
+                            toggled => {
+                                SplitState.sessions-changed();
+                            }
                         }
                     }
-                }
 
-                VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 1;
-                    Label {
-                        text: row.name == "" ? row.title : row.title + "   " + row.name;
-                        overflow: elide;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Label {
+                            text: row.name == "" ? row.title : row.title + "   " + row.name;
+                            overflow: elide;
+                        }
+
+                        if row.usable: Label {
+                            text: row.details;
+                            opacity: 0.7;
+                            overflow: elide;
+                        }
+                        if !row.usable: ErrorText {
+                            text: row.details;
+                            wrap: no-wrap;
+                            overflow: elide;
+                        }
                     }
 
-                    if row.usable: Label {
-                        text: row.details;
-                        opacity: 0.7;
-                        overflow: elide;
+                    if row.usable: VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: "Play";
+                            accessible-label: "Play the session of " + row.title;
+                            clicked => {
+                                PlayerState.play-session(index);
+                            }
+                        }
                     }
-                    if !row.usable: ErrorText {
-                        text: row.details;
-                        wrap: no-wrap;
-                        overflow: elide;
-                    }
-                }
 
-                if row.usable: VerticalLayout {
-                    alignment: center;
-                    Button {
-                        text: "Rename";
-                        enabled: !JobState.running;
-                        clicked => {
-                            SplitState.rename(index);
+                    if row.usable: VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: "Rename";
+                            enabled: !JobState.running;
+                            clicked => {
+                                SplitState.rename(index);
+                            }
                         }
                     }
                 }
@@ -255,6 +271,9 @@ component ChannelTable inherits VerticalLayout {
                     placeholder-text: "Name";
                     accessible-label: "Name of channel " + row.number;
                     text <=> row.name;
+                    edited => {
+                        SplitState.channels-changed();
+                    }
                 }
                 if !row.right-side: CheckBox {
                     text: "Stereo with next";
@@ -314,6 +333,8 @@ export component SplitPage inherits VerticalLayout {
             preferred-width: 0px;
         }
     }
+
+    PlayerBar { }
 
     Row {
         label: "Output";

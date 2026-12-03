@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
+cpal = "0.18.2"
 rfd = "0.17"
 # The winit backend with OpenGL and software renderers, so a machine without usable OpenGL
 # still gets a window.

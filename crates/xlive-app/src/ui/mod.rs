@@ -5,6 +5,7 @@ mod app;
 mod files;
 mod merge_tab;
 mod message;
+mod player;
 mod split_tab;
 
 /// The Rust API generated from `ui/app.slint`.
