@@ -1,19 +1,24 @@
-// Dialogs, drawn as sheets over the main window.
+// Dialogs, drawn as sheets over the main window. Each has a global with its state and callbacks,
+// handled by the Rust code in src/ui/.
 
-import { Button } from "std-widgets.slint";
-import { Label, Sheet } from "common.slint";
+import { Button, LineEdit, TextEdit } from "std-widgets.slint";
+import { ErrorText, Label, Sheet } from "common.slint";
+
+// ----- A message or a yes/no question -----
 
 export global MessageDialog {
-    in-out property <bool> open;
+    in property <bool> open;
     in property <string> title;
     in property <string> text;
+    in property <bool> question;
+    callback answer(bool);
 }
 
 export component MessageSheet inherits Sheet {
     title: MessageDialog.title;
     panel-width: 460px;
     cancel => {
-        MessageDialog.open = false;
+        MessageDialog.answer(false);
     }
 
     Label {
@@ -23,11 +28,132 @@ export component MessageSheet inherits Sheet {
 
     HorizontalLayout {
         alignment: end;
+        spacing: 8px;
+        if MessageDialog.question: Button {
+            text: "Yes";
+            primary: true;
+            clicked => {
+                MessageDialog.answer(true);
+            }
+        }
+        if MessageDialog.question: Button {
+            text: "No";
+            clicked => {
+                MessageDialog.answer(false);
+            }
+        }
+        if !MessageDialog.question: Button {
+            text: "OK";
+            primary: true;
+            clicked => {
+                MessageDialog.answer(true);
+            }
+        }
+    }
+}
+
+// ----- Asks for a name -----
+
+export global NameDialog {
+    in property <bool> open;
+    in property <string> title;
+    in property <string> text;
+    in-out property <string> value;
+    in property <string> error;
+    callback ok();
+    callback cancel();
+}
+
+export component NameSheet inherits Sheet {
+    title: NameDialog.title;
+    panel-width: 460px;
+    cancel => {
+        NameDialog.cancel();
+    }
+
+    Label {
+        text: NameDialog.text;
+        wrap: word-wrap;
+    }
+
+    edit := LineEdit {
+        accessible-label: "Name";
+        text <=> NameDialog.value;
+        accepted => {
+            NameDialog.ok();
+        }
+    }
+
+    ErrorText {
+        text: NameDialog.error;
+        min-height: 34px;
+    }
+
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
         Button {
             text: "OK";
             primary: true;
             clicked => {
-                MessageDialog.open = false;
+                NameDialog.ok();
+            }
+        }
+
+        Button {
+            text: "Cancel";
+            clicked => {
+                NameDialog.cancel();
+            }
+        }
+    }
+
+    init => {
+        edit.focus();
+        edit.select-all();
+    }
+}
+
+// ----- What a job did -----
+
+export global SummaryDialog {
+    in-out property <bool> open;
+    in property <string> title;
+    in property <string> text;
+    callback open-output();
+}
+
+export component SummarySheet inherits Sheet {
+    title: SummaryDialog.title;
+    panel-width: 760px;
+    cancel => {
+        SummaryDialog.open = false;
+    }
+
+    TextEdit {
+        accessible-label: "Summary";
+        text: SummaryDialog.text;
+        read-only: true;
+        wrap: word-wrap;
+        preferred-height: 420px;
+        min-height: 100px;
+    }
+
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        Button {
+            text: "Open output folder";
+            clicked => {
+                SummaryDialog.open-output();
+            }
+        }
+
+        Button {
+            text: "Close";
+            primary: true;
+            clicked => {
+                SummaryDialog.open = false;
             }
         }
     }

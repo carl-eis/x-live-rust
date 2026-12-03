@@ -1,12 +1,15 @@
 // The main window. The Rust side (src/ui/) fills in the properties and handles the callbacks;
 // this file only lays things out.
 
-import { TabWidget } from "std-widgets.slint";
-import { MessageDialog, MessageSheet } from "dialogs.slint";
+import { Button, ProgressIndicator, TabWidget } from "std-widgets.slint";
+import { JobState, Label } from "common.slint";
+import {
+    MessageDialog, MessageSheet, NameDialog, NameSheet, SummaryDialog, SummarySheet
+} from "dialogs.slint";
 import { MergePage } from "merge.slint";
-import { SplitPage } from "split.slint";
+import { SplitPage, SplitState } from "split.slint";
 
-export { MessageDialog }
+export { JobState, MessageDialog, NameDialog, SplitState, SummaryDialog }
 
 export component MainWindow inherits Window {
     callback quit();
@@ -61,7 +64,35 @@ export component MainWindow inherits Window {
                 MergePage { }
             }
         }
+
+        if JobState.running: HorizontalLayout {
+            padding: 10px;
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 6px;
+                Label {
+                    text: JobState.cancelling ? "Cancelling..." : JobState.text;
+                    overflow: elide;
+                }
+
+                ProgressIndicator {
+                    progress: JobState.fraction;
+                }
+            }
+
+            Button {
+                text: "Cancel";
+                enabled: !JobState.cancelling;
+                clicked => {
+                    JobState.cancel();
+                }
+            }
+        }
     }
 
+    if SummaryDialog.open: SummarySheet { }
+    if NameDialog.open: NameSheet { }
     if MessageDialog.open: MessageSheet { }
 }

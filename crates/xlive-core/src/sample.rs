@@ -13,6 +13,17 @@ pub enum SampleFormat {
 }
 
 impl SampleFormat {
+    /// The integer format with this many bits.
+    pub fn from_bits(bits: u16) -> Option<Self> {
+        match bits {
+            8 => Some(Self::U8),
+            16 => Some(Self::I16),
+            24 => Some(Self::I24),
+            32 => Some(Self::I32),
+            _ => None,
+        }
+    }
+
     /// Bytes per sample.
     pub fn bytes(self) -> usize {
         match self {

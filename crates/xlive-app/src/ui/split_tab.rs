@@ -1,0 +1,620 @@
+//! The Split tab: the session list, channel setup, presets, renaming, and running the split.
+
+use std::cell::{Cell, RefCell};
+use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use slint::{ComponentHandle as _, Model as _, ModelRc, SharedString, VecModel};
+use xlive_core::config::SplitConfig;
+use xlive_core::job::{CancelFlag, Progress};
+use xlive_core::sample::SampleFormat;
+use xlive_core::session::{self, FoundSession, SeLog, Session, SessionName};
+use xlive_core::split::{self, ChannelSetup, SplitError, SplitReport, SplitSettings};
+
+use super::app::{App, on_ui_thread, open_folder};
+use super::generated::{ChannelRow, JobState, MainWindow, SessionRow, SplitState, SummaryDialog};
+use super::{files, message};
+
+const BIT_DEPTHS: [u16; 4] = [8, 16, 24, 32];
+/// The entry above the presets, for when none is chosen.
+const NO_PRESET: &str = "(none)";
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+#[derive(Default)]
+pub(crate) struct SplitTab {
+    sessions: Rc<VecModel<SessionRow>>,
+    /// The folder of each row in `sessions`.
+    folders: RefCell<Vec<PathBuf>>,
+    channels: Rc<VecModel<ChannelRow>>,
+    /// Counts scans, so that the result of an outdated one is ignored.
+    scan: Cell<u64>,
+    job: RefCell<Option<Job>>,
+    /// Output folder of the last split.
+    last_output: RefCell<PathBuf>,
+}
+
+struct Job {
+    cancel: Arc<CancelFlag>,
+    thread: JoinHandle<()>,
+}
+
+impl SplitTab {
+    pub(crate) fn running(&self) -> bool {
+        self.job.borrow().is_some()
+    }
+
+    pub(crate) fn cancel(&self) {
+        if let Some(job) = &*self.job.borrow() {
+            job.cancel.cancel();
+        }
+    }
+
+    /// Cancels a running job and waits until it has cleaned up.
+    pub(crate) fn stop_and_wait(&self) {
+        self.cancel();
+        if let Some(job) = self.job.borrow_mut().take() {
+            // The thread catches panics itself.
+            let _ = job.thread.join();
+        }
+    }
+
+    fn channel_setup(&self) -> Vec<ChannelSetup> {
+        let rows = self.channels.iter();
+        rows.map(|row| ChannelSetup {
+            extract: row.extract,
+            name: row.name.trim().to_owned(),
+            stereo: row.stereo,
+        })
+        .collect()
+    }
+
+    fn show_channels(&self, channels: &[ChannelSetup]) {
+        let right_sides = split::right_sides(channels);
+        let rows = (1..).zip(channels.iter().zip(right_sides));
+        self.channels.set_vec(
+            rows.map(|(number, (channel, right_side))| ChannelRow {
+                number,
+                extract: channel.extract,
+                name: channel.name.as_str().into(),
+                stereo: channel.stereo,
+                right_side,
+            })
+            .collect::<Vec<_>>(),
+        );
+    }
+
+    fn update_right_sides(&self) {
+        let right_sides = split::right_sides(&self.channel_setup());
+        for (index, right_side) in right_sides.into_iter().enumerate() {
+            if let Some(mut row) = self.channels.row_data(index)
+                && row.right_side != right_side
+            {
+                row.right_side = right_side;
+                self.channels.set_row_data(index, row);
+            }
+        }
+    }
+
+    fn selected_folders(&self) -> Vec<PathBuf> {
+        let folders = self.folders.borrow();
+        let rows = self.sessions.iter().zip(&*folders);
+        rows.filter(|(row, _)| row.selected && row.usable)
+            .map(|(_, folder)| folder.clone())
+            .collect()
+    }
+}
+
+/// Fills in the saved settings and wires the callbacks. Called once.
+pub(crate) fn connect(app: &Rc<App>, ui: &MainWindow) {
+    let state = ui.global::<SplitState>();
+    state.set_sessions(ModelRc::from(app.split.sessions.clone()));
+    state.set_channels(ModelRc::from(app.split.channels.clone()));
+    let depths: Vec<SharedString> = BIT_DEPTHS.iter().map(|b| b.to_string().into()).collect();
+    state.set_bit_depths(ModelRc::new(VecModel::from(depths)));
+    restore(app, &state);
+
+    /// A callback that gets the app, and the window's arguments if there are any.
+    macro_rules! on {
+        ($setter:ident, |$app:ident $(, $arg:ident)*| $body:expr) => {{
+            let me = Rc::downgrade(app);
+            state.$setter(move |$($arg),*| {
+                if let Some($app) = me.upgrade() {
+                    $body;
+                }
+            });
+        }};
+    }
+    on!(on_browse_source, |app| browse(&app, Folder::Source));
+    on!(on_browse_output, |app| browse(&app, Folder::Output));
+    on!(on_scan, |app| scan(&app));
+    on!(on_sessions_changed, |app| count_selected(&app));
+    on!(on_select_sessions, |app, selected| {
+        for (index, mut row) in app.split.sessions.iter().enumerate() {
+            row.selected = selected && row.usable;
+            app.split.sessions.set_row_data(index, row);
+        }
+        count_selected(&app);
+    });
+    on!(on_rename, |app, index| ask_new_name(&app, index));
+    on!(on_channels_changed, |app| app.split.update_right_sides());
+    on!(on_select_channels, |app, extract| {
+        let mut channels = app.split.channel_setup();
+        for channel in &mut channels {
+            channel.extract = extract;
+        }
+        app.split.show_channels(&channels);
+    });
+    on!(on_preset_chosen, |app| apply_preset(&app));
+    on!(on_save_preset, |app| ask_preset_name(&app));
+    on!(on_delete_preset, |app| delete_preset(&app));
+    on!(on_split, |app| start(&app));
+
+    let me = Rc::downgrade(app);
+    ui.global::<SummaryDialog>().on_open_output(move || {
+        let Some(app) = me.upgrade() else { return };
+        let result = open_folder(&app.split.last_output.borrow());
+        if let Err(e) = result {
+            message::inform(&app, "Open output folder", &format!("{e:#}"));
+        }
+    });
+
+    scan(app);
+}
+
+// ----- Settings and presets -----
+
+fn restore(app: &App, state: &SplitState<'_>) {
+    let config = app.config.borrow();
+    let split = &config.split;
+    state.set_source(split.source.as_str().into());
+    state.set_output(split.output.as_str().into());
+    let depth = BIT_DEPTHS.iter().position(|&bits| bits == split.bits);
+    state.set_bit_depth(depth.map_or(0, |index| index as i32));
+    state.set_number_names(split.number_names);
+    state.set_skip_silent(split.skip_silent);
+    state.set_silence(split.silence_dbfs.to_string().into());
+    state.set_markers(split.markers);
+    app.split.show_channels(&split.channels);
+    let preset = split.preset.clone();
+    drop(config);
+    show_presets(app, &preset);
+}
+
+/// Copies the tab's fields into the settings, without saving them.
+pub(crate) fn remember(app: &App, ui: &MainWindow) {
+    let state = ui.global::<SplitState>();
+    let mut config = app.config.borrow_mut();
+    let preset = chosen_preset(&state).unwrap_or_default();
+    config.split = SplitConfig {
+        source: state.get_source().trim().to_owned(),
+        output: state.get_output().trim().to_owned(),
+        bits: BIT_DEPTHS
+            .get(state.get_bit_depth() as usize)
+            .copied()
+            .unwrap_or(config.split.bits),
+        number_names: state.get_number_names(),
+        skip_silent: state.get_skip_silent(),
+        // An invalid entry is not worth keeping.
+        silence_dbfs: parse_dbfs(&state.get_silence()).unwrap_or(config.split.silence_dbfs),
+        markers: state.get_markers(),
+        channels: app.split.channel_setup(),
+        preset,
+    };
+}
+
+/// A level at or below full scale. A decimal comma is fine too.
+fn parse_dbfs(text: &str) -> Option<f64> {
+    let value: f64 = text.trim().replace(',', ".").parse().ok()?;
+    (value.is_finite() && value <= 0.0).then_some(value)
+}
+
+fn chosen_preset(state: &SplitState<'_>) -> Option<String> {
+    let index = usize::try_from(state.get_preset())
+        .ok()
+        .filter(|&i| i > 0)?;
+    state.get_presets().row_data(index).map(Into::into)
+}
+
+/// Lists the presets and chooses the one named `chosen`, if it exists.
+fn show_presets(app: &App, chosen: &str) {
+    let Some(ui) = app.ui() else { return };
+    let state = ui.global::<SplitState>();
+    let config = app.config.borrow();
+    let names = config.presets.iter().map(|p| p.name.as_str());
+    let index = names.clone().position(|name| name == chosen);
+    let model: Vec<SharedString> = [NO_PRESET]
+        .into_iter()
+        .chain(names)
+        .map(Into::into)
+        .collect();
+    state.set_presets(ModelRc::new(VecModel::from(model)));
+    state.set_preset(index.map_or(0, |index| index as i32 + 1));
+}
+
+fn apply_preset(app: &App) {
+    let Some(ui) = app.ui() else { return };
+    let Some(name) = chosen_preset(&ui.global::<SplitState>()) else {
+        return;
+    };
+    if let Some(preset) = app.config.borrow().preset(&name) {
+        app.split.show_channels(&preset.channels);
+    }
+}
+
+fn ask_preset_name(app: &Rc<App>) {
+    let Some(ui) = app.ui() else { return };
+    let current = chosen_preset(&ui.global::<SplitState>()).unwrap_or_default();
+    let check = |name: &str| match name {
+        "" => Err("Enter a name.".to_owned()),
+        name => Ok(name.to_owned()),
+    };
+    let me = Rc::downgrade(app);
+    let done = move |name: String| {
+        let Some(app) = me.upgrade() else { return };
+        if app.config.borrow().preset(&name).is_none() {
+            save_preset(&app, &name);
+            return;
+        }
+        let me = me.clone();
+        let question = format!("Replace the preset \"{name}\"?");
+        message::ask(&app, "Save preset", &question, move || {
+            if let Some(app) = me.upgrade() {
+                save_preset(&app, &name);
+            }
+        });
+    };
+    let text = "Saves which channels to extract, their names and the stereo pairs.";
+    message::ask_name(app, "Save preset", text, &current, check, done);
+}
+
+fn save_preset(app: &App, name: &str) {
+    let channels = app.split.channel_setup();
+    app.config.borrow_mut().set_preset(name, channels);
+    show_presets(app, name);
+    app.save_config();
+}
+
+fn delete_preset(app: &Rc<App>) {
+    let Some(ui) = app.ui() else { return };
+    let Some(name) = chosen_preset(&ui.global::<SplitState>()) else {
+        return;
+    };
+    let me = Rc::downgrade(app);
+    let question = format!("Delete the preset \"{name}\"? The channel table stays as it is.");
+    message::ask(app, "Delete preset", &question, move || {
+        let Some(app) = me.upgrade() else { return };
+        app.config.borrow_mut().remove_preset(&name);
+        show_presets(&app, "");
+        app.save_config();
+    });
+}
+
+// ----- Sessions -----
+
+#[derive(Clone, Copy)]
+enum Folder {
+    Source,
+    Output,
+}
+
+fn browse(app: &Rc<App>, which: Folder) {
+    let Some(ui) = app.ui() else { return };
+    let me = Rc::downgrade(app);
+    let result = slint::spawn_local(async move {
+        let state = ui.global::<SplitState>();
+        let (title, current) = match which {
+            Folder::Source => ("Choose an X_LIVE folder or a session", state.get_source()),
+            Folder::Output => ("Choose the output folder", state.get_output()),
+        };
+        let Some(folder) = files::pick_folder(&ui, title, &current).await else {
+            return;
+        };
+        let Some(app) = me.upgrade() else { return };
+        match which {
+            Folder::Source => {
+                state.set_source(folder.into());
+                scan(&app);
+            }
+            Folder::Output => state.set_output(folder.into()),
+        }
+    });
+    if let Err(e) = result {
+        tracing::error!(error = %e, "could not open the folder dialog");
+    }
+}
+
+/// Lists the sessions in the source folder. Reads on another thread, because a card or sleeping disk
+/// can be slow.
+fn scan(app: &Rc<App>) {
+    let Some(ui) = app.ui() else { return };
+    let generation = app.split.scan.get() + 1;
+    app.split.scan.set(generation);
+    let source = ui.global::<SplitState>().get_source().trim().to_owned();
+    if source.is_empty() {
+        show_sessions(
+            app,
+            &[],
+            "Choose the X_LIVE folder of the SD card, or a copy of it.",
+        );
+        return;
+    }
+    show_sessions(app, &[], "Looking for sessions...");
+    thread::spawn(move || {
+        let result = session::scan(Path::new(&source));
+        on_ui_thread(move |app| {
+            if app.split.scan.get() != generation {
+                return;
+            }
+            match result {
+                Ok(found) => show_sessions(app, &found, "There are no X-Live sessions here."),
+                Err(e) => show_sessions(app, &[], &format!("Could not read this folder: {e}")),
+            }
+        });
+    });
+}
+
+fn show_sessions(app: &App, found: &[FoundSession], empty_text: &str) {
+    let rows: Vec<_> = found.iter().map(session_row).collect();
+    app.split.sessions.set_vec(rows);
+    *app.split.folders.borrow_mut() = found.iter().map(|f| f.folder.clone()).collect();
+    if let Some(ui) = app.ui() {
+        ui.global::<SplitState>()
+            .set_sessions_text(empty_text.into());
+    }
+    count_selected(app);
+}
+
+fn session_row(found: &FoundSession) -> SessionRow {
+    match &found.session {
+        Ok(session) => SessionRow {
+            selected: true,
+            usable: true,
+            title: session_time(&session.log).into(),
+            name: session.log.name.to_string().into(),
+            details: session_details(session).into(),
+        },
+        Err(e) => {
+            let name = found.folder.file_name().unwrap_or_default();
+            SessionRow {
+                selected: false,
+                usable: false,
+                title: name.to_string_lossy().as_ref().into(),
+                name: SharedString::new(),
+                details: format!("Damaged: {e}").into(),
+            }
+        }
+    }
+}
+
+/// Date and time, without the name, which has its own place in the list.
+fn session_time(log: &SeLog) -> String {
+    let unnamed = SeLog {
+        name: SessionName::default(),
+        ..log.clone()
+    };
+    split::session_title(&unnamed, ":")
+}
+
+fn session_details(session: &Session) -> String {
+    let log = &session.log;
+    let takes = match session.takes.len() {
+        1 => String::new(),
+        count => format!(", {count} takes"),
+    };
+    let markers = match log.markers.len() {
+        0 => String::new(),
+        1 => ", 1 marker".to_owned(),
+        count => format!(", {count} markers"),
+    };
+    format!(
+        "{} ch, {} kHz, {}{takes}{markers}",
+        log.channels,
+        f64::from(log.sample_rate) / 1000.0,
+        duration(log.frames / log.sample_rate),
+    )
+}
+
+/// `mm:ss`, or `h:mm:ss` from an hour.
+fn duration(seconds: u32) -> String {
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours == 0 {
+        format!("{minutes:02}:{seconds:02}")
+    } else {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    }
+}
+
+fn count_selected(app: &App) {
+    if let Some(ui) = app.ui() {
+        let count = app.split.sessions.iter().filter(|row| row.selected).count();
+        ui.global::<SplitState>().set_selected_count(count as i32);
+    }
+}
+
+fn ask_new_name(app: &Rc<App>, index: i32) {
+    let index = index as usize;
+    let folder = app.split.folders.borrow().get(index).cloned();
+    let (Some(folder), Some(row)) = (folder, app.split.sessions.row_data(index)) else {
+        return;
+    };
+    let text = format!(
+        "New name for the session of {}: at most 16 characters, or empty for no name.",
+        row.title
+    );
+    let me = Rc::downgrade(app);
+    let check = |name: &str| SessionName::new(name).map_err(|e| format!("Not possible: {e}."));
+    let done = move |name: SessionName| {
+        let Some(app) = me.upgrade() else { return };
+        let file = folder.join(session::SE_LOG_NAME);
+        let question = format!(
+            "Write the name \"{name}\" to {}?\n\nThis changes the recording's own folder, but only \
+             the 16 bytes of the name. The audio is not touched.",
+            file.display()
+        );
+        let (me, folder) = (me.clone(), folder.clone());
+        message::ask(&app, "Rename session", &question, move || {
+            if let Some(app) = me.upgrade() {
+                rename(&app, &folder, name);
+            }
+        });
+    };
+    message::ask_name(app, "Rename session", &text, &row.name, check, done);
+}
+
+fn rename(app: &App, folder: &Path, name: SessionName) {
+    if let Err(e) = session::rename(folder, name) {
+        tracing::warn!(folder = %folder.display(), error = %e, "session not renamed");
+        message::inform(app, "Rename session", &format!("Not renamed: {e}"));
+        return;
+    }
+    tracing::info!(folder = %folder.display(), %name, "session renamed");
+    // The list may have changed while the question was open.
+    let index = app.split.folders.borrow().iter().position(|f| f == folder);
+    if let Some(index) = index
+        && let Some(mut row) = app.split.sessions.row_data(index)
+    {
+        row.name = name.to_string().into();
+        app.split.sessions.set_row_data(index, row);
+    }
+}
+
+// ----- Splitting -----
+
+fn start(app: &Rc<App>) {
+    let Some(ui) = app.ui() else { return };
+    if app.split.running() {
+        return;
+    }
+    let state = ui.global::<SplitState>();
+    let settings = match settings(app, &state) {
+        Ok(settings) => settings,
+        Err(reason) => {
+            state.set_error(reason.into());
+            return;
+        }
+    };
+    state.set_error("".into());
+    remember(app, &ui);
+    app.save_config();
+
+    let folders = app.split.selected_folders();
+    *app.split.last_output.borrow_mut() = settings.output.clone();
+    let job_state = ui.global::<JobState>();
+    job_state.set_fraction(0.0);
+    job_state.set_text("Starting...".into());
+    job_state.set_cancelling(false);
+    job_state.set_running(true);
+
+    let cancel = Arc::new(CancelFlag::default());
+    let flag = cancel.clone();
+    let thread = thread::spawn(move || {
+        let mut last = None;
+        let mut progress = |progress: Progress| {
+            if last.is_none_or(|last: Instant| last.elapsed() >= PROGRESS_INTERVAL) {
+                last = Some(Instant::now());
+                on_ui_thread(move |app| show_progress(app, &progress));
+            }
+        };
+        let result = panic::catch_unwind(AssertUnwindSafe(|| {
+            split::split(&folders, &settings, &flag, &mut progress)
+        }));
+        on_ui_thread(move |app| finished(app, result.ok()));
+    });
+    *app.split.job.borrow_mut() = Some(Job { cancel, thread });
+}
+
+/// The settings from the tab's fields, or what is wrong with them.
+fn settings(app: &App, state: &SplitState<'_>) -> Result<SplitSettings, String> {
+    let output = PathBuf::from(state.get_output().trim());
+    if !output.is_absolute() {
+        return Err("Choose an output folder.".to_owned());
+    }
+    let channels = app.split.channel_setup();
+    if !channels.iter().any(|channel| channel.extract) {
+        return Err("Choose at least one channel.".to_owned());
+    }
+    let silence_dbfs = if state.get_skip_silent() {
+        let level = parse_dbfs(&state.get_silence());
+        Some(level.ok_or("The silence threshold must be a number of 0 or less, such as -70.")?)
+    } else {
+        None
+    };
+    let bits = BIT_DEPTHS.get(state.get_bit_depth() as usize);
+    Ok(SplitSettings {
+        output,
+        channels,
+        format: bits
+            .and_then(|&bits| SampleFormat::from_bits(bits))
+            .ok_or("Choose the number of bits.")?,
+        number_names: state.get_number_names(),
+        silence_dbfs,
+        markers: state.get_markers(),
+    })
+}
+
+fn show_progress(app: &App, progress: &Progress) {
+    if let Some(ui) = app.ui() {
+        let state = ui.global::<JobState>();
+        state.set_fraction(progress.fraction());
+        state.set_text(progress.current.as_str().into());
+    }
+}
+
+/// `result` is `None` if the job panicked.
+fn finished(app: &App, result: Option<Result<SplitReport, SplitError>>) {
+    app.split.stop_and_wait();
+    if app.job_ended() {
+        return;
+    }
+    let Some(ui) = app.ui() else { return };
+    let (title, text) = match result {
+        Some(Ok(report)) => {
+            let all_ok = report.sessions.iter().all(|s| s.result.is_ok());
+            let title = if all_ok {
+                "Split finished"
+            } else {
+                "Split not completed"
+            };
+            (title, report.to_string())
+        }
+        Some(Err(e)) => {
+            message::inform(app, "Split", &format!("Nothing was split: {e}."));
+            return;
+        }
+        None => {
+            let text = "The split stopped because of an error in the app. The logs folder (Help \
+                        menu) has the details.";
+            message::inform(app, "Split", text);
+            return;
+        }
+    };
+    let dialog = ui.global::<SummaryDialog>();
+    dialog.set_title(title.into());
+    dialog.set_text(text.into());
+    dialog.set_open(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silence_thresholds() {
+        assert_eq!(parse_dbfs(" -70 "), Some(-70.0));
+        assert_eq!(parse_dbfs("-62,5"), Some(-62.5));
+        for text in ["", "quiet", "3", "-inf", "NaN"] {
+            assert_eq!(parse_dbfs(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(duration(44), "00:44");
+        assert_eq!(duration(3599), "59:59");
+        assert_eq!(duration(3 * 3600 + 65), "3:01:05");
+    }
+}

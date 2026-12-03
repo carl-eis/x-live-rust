@@ -24,6 +24,7 @@ slint = { version = "~1.18", default-features = false, features = [
     "renderer-femtovg",
     "renderer-software",
     "accessibility",
+    "raw-window-handle-06",
 ] }
 tracing.workspace = true
 xlive-core.workspace = true
