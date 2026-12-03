@@ -17,6 +17,7 @@ const CURRENT_VERSION: u32 = 1;
 pub struct Config {
     version: u32,
     pub split: SplitConfig,
+    pub merge: MergeConfig,
     /// Ordered by name.
     pub presets: Vec<Preset>,
 }
@@ -26,6 +27,7 @@ impl Default for Config {
         Self {
             version: CURRENT_VERSION,
             split: SplitConfig::default(),
+            merge: MergeConfig::default(),
             presets: Vec::new(),
         }
     }
@@ -63,6 +65,17 @@ impl Default for SplitConfig {
             preset: String::new(),
         }
     }
+}
+
+/// The Merge tab's folders. The files, name and markers belong to one session, so they aren't
+/// kept.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MergeConfig {
+    /// The `X_LIVE` folder sessions go into.
+    pub output: String,
+    /// Where files were last added from.
+    pub input_folder: String,
 }
 
 /// A named channel setup.
@@ -235,6 +248,7 @@ mod tests {
         assert_eq!(config, Config::default());
 
         config.split.output = r"E:\Multitracks".to_owned();
+        config.merge.output = r"F:\X_LIVE".to_owned();
         config.split.channels[4].stereo = true;
         config.split.channels[4].name = "Keys".to_owned();
         let channels = config.split.channels.clone();
