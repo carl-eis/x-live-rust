@@ -2,20 +2,33 @@
 
 ## 0. Progress
 
-As of 2026-12-03, on branch `feat/phase-0-scaffold`.
+As of 2026-12-03. Phase 0 is merged to `master`; phase 1 is in the working tree on `develop`.
 
 | Phase | State |
 |---|---|
-| 0. Scaffold | **Built and checked locally.** CI has not run, because the branch isn't pushed. |
-| 1. Format library | Not started. The format was checked against the 9 example recordings with throwaway scripts (§2). |
+| 0. Scaffold | **Built and checked locally.** Merged. On GitHub, format, clippy and tests passed; the release build was still running when this was written. |
+| 1. Format library | **Built and checked locally.** Not committed yet. |
 | 2 to 6 | Not started |
 
 **Phase 0, checked:** format, clippy, the one test (logging) and the release build pass. The release
 exe opens its window; both tabs, About and Quit work; it writes its log file. The exe is 14.5 MB, and
 no Visual C++ runtime DLL names were found in it.
 
-**Phase 0, not checked:** CI, "Open logs folder", the startup error box, light mode, and running on a
+**Phase 0, not checked:** the CI release build, "Open logs folder", the startup error box, light mode, and running on a
 PC without Rust. The app has no icon of its own yet.
+
+**Phase 1, checked:** the "Done when" list, including the ignored test on all 9 example recordings:
+
+```powershell
+$env:XLIVE_TEST_DATA = 'D:\Audio Production\XLive Recordings\X_LIVE'
+cargo test -p xlive-core -- --ignored
+```
+
+**Phase 1, choices made:**
+- A take file that follows the last one listed in `SE_LOG.BIN` makes the session "damaged", so its
+  audio can't be dropped silently.
+- The WAV writer writes integer formats only. Float is only read (for merge).
+- Session names are limited to printable ASCII.
 
 **Open question:** should merge convert sample rates? The plan refuses files that don't match (§2.5).
 
@@ -281,7 +294,7 @@ Output  [E:\X_LIVE] [Browse]      [ Merge ]
 
 Each phase ends with `mise run ci` passing and something that can be checked.
 
-### Phase 0: Scaffold (built; CI not yet run)
+### Phase 0: Scaffold (built)
 
 1. Set up the repository. Git-ignore `target/` and `sources/` (a nested clone), and record the upstream URL and
    commit in the README.
@@ -293,7 +306,7 @@ Each phase ends with `mise run ci` passing and something that can be checked.
 **Done when:** `xlive-rust.exe` opens the window, and `fmt`, `clippy` and `test` pass locally. CI is
 checked when the branch is pushed to `carl-eis/x-live-rust`.
 
-### Phase 1: Format library
+### Phase 1: Format library (built)
 
 1. `session.rs`: session ID to and from date and time; `SE_LOG.BIN` read and write; folder scan that
    accepts an `X_LIVE` folder or a single session and lists damaged sessions with the reason.

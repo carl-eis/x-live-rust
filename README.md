@@ -14,8 +14,8 @@ and the phases.
 
 | Phase | Content | State |
 |---|---|---|
-| 0 | Project scaffold | Built; CI not yet run |
-| 1 | X-Live and WAV format library | Not started |
+| 0 | Project scaffold | Built |
+| 1 | X-Live and WAV format library | Built |
 | 2 | Split engine | Not started |
 | 3 | Split tab, presets, session renaming | Not started |
 | 4 | Channel names from scene files | Not started |
