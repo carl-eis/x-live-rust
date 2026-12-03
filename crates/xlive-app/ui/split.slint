@@ -52,6 +52,7 @@ export global SplitState {
     callback preset-chosen();
     callback save-preset();
     callback delete-preset();
+    callback names-from-scene();
     callback browse-output();
     callback split();
 }
@@ -191,6 +192,14 @@ component ChannelTable inherits VerticalLayout {
             text: "Channels";
             font-weight: 600;
             horizontal-stretch: 1;
+        }
+
+        Button {
+            text: "Names from scene...";
+            accessible-label: "Channel names from an X32 scene file";
+            clicked => {
+                SplitState.names-from-scene();
+            }
         }
 
         Button {

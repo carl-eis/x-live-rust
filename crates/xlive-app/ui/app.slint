@@ -6,10 +6,10 @@ import { JobState, Label } from "common.slint";
 import {
     MessageDialog, MessageSheet, NameDialog, NameSheet, SummaryDialog, SummarySheet
 } from "dialogs.slint";
-import { MergePage } from "merge.slint";
+import { MergePage, MergeState } from "merge.slint";
 import { SplitPage, SplitState } from "split.slint";
 
-export { JobState, MessageDialog, NameDialog, SplitState, SummaryDialog }
+export { JobState, MergeState, MessageDialog, NameDialog, SplitState, SummaryDialog }
 
 export component MainWindow inherits Window {
     callback quit();

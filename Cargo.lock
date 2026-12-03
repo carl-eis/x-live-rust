@@ -5739,6 +5739,7 @@ name = "xlive-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "rfd",
  "slint",
  "slint-build",

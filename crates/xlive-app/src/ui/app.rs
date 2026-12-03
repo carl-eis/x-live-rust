@@ -1,17 +1,25 @@
 //! The main window, its menu, and starting and stopping the app.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use slint::{CloseRequestResponse, ComponentHandle as _};
 use xlive_core::config::{Config, ConfigStore};
+use xlive_core::job::{CancelFlag, Progress};
 use xlive_core::{APP_DISPLAY_NAME, paths};
 
-use super::generated::{JobState, MainWindow};
+use super::generated::{JobState, MainWindow, SummaryDialog};
+use super::merge_tab::{self, MergeTab};
 use super::message::{self, Dialogs};
 use super::split_tab::{self, SplitTab};
+
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Everything the window's callbacks need. Lives on the UI thread.
 pub(crate) struct App {
@@ -20,8 +28,20 @@ pub(crate) struct App {
     pub(crate) config: RefCell<Config>,
     pub(crate) dialogs: Dialogs,
     pub(crate) split: SplitTab,
+    pub(crate) merge: MergeTab,
+    /// The one job that may run, split or merge.
+    job: RefCell<Option<Job>>,
+    /// The folder "Open output folder" in the summary opens.
+    pub(crate) last_output: RefCell<PathBuf>,
     /// The user wants to quit as soon as the cancelled job has cleaned up.
     quitting: Cell<bool>,
+}
+
+struct Job {
+    cancel: Arc<CancelFlag>,
+    thread: JoinHandle<()>,
+    /// Asks whether to stop the job and quit.
+    quit_question: &'static str,
 }
 
 thread_local! {
@@ -53,6 +73,9 @@ pub(crate) fn run() -> anyhow::Result<()> {
         config: RefCell::new(config),
         dialogs: Dialogs::default(),
         split: SplitTab::default(),
+        merge: MergeTab::default(),
+        job: RefCell::new(None),
+        last_output: RefCell::default(),
         quitting: Cell::new(false),
     });
     CURRENT.with(|current| *current.borrow_mut() = Rc::downgrade(&app));
@@ -60,6 +83,8 @@ pub(crate) fn run() -> anyhow::Result<()> {
     connect_menu(&app, &ui);
     message::connect(&app);
     split_tab::connect(&app, &ui);
+    merge_tab::connect(&app, &ui);
+    connect_summary(&app, &ui);
     if let Some(e) = config_error {
         tracing::warn!(error = %e, "using default settings");
         let text = format!(
@@ -70,8 +95,9 @@ pub(crate) fn run() -> anyhow::Result<()> {
 
     ui.run()?;
     // Only still running if the event loop ended in an unusual way, such as Windows shutting down.
-    app.split.stop_and_wait();
+    app.stop_and_wait();
     split_tab::remember(&app, &ui);
+    merge_tab::remember(&app, &ui);
     if let Err(e) = app.store.save(&app.config.borrow()) {
         tracing::error!(error = %e, "could not save the settings");
     }
@@ -95,15 +121,13 @@ impl App {
 
     /// Quits, after asking if a job is running. Returns whether the window may close now.
     fn request_quit(self: &Rc<Self>) -> bool {
-        if !self.split.running() {
+        let Some(question) = self.job.borrow().as_ref().map(|job| job.quit_question) else {
             return true;
-        }
+        };
         let me = Rc::downgrade(self);
-        let text = "A split is still running. Stop it and quit? The session being split is \
-                    removed from the output folder; finished sessions are kept.";
-        message::ask(self, "Quit", text, move || {
+        message::ask(self, "Quit", question, move || {
             let Some(app) = me.upgrade() else { return };
-            if app.split.running() {
+            if app.running() {
                 app.quitting.set(true);
                 app.cancel_job();
             } else {
@@ -113,16 +137,83 @@ impl App {
         false
     }
 
+    pub(crate) fn running(&self) -> bool {
+        self.job.borrow().is_some()
+    }
+
     fn cancel_job(&self) {
-        self.split.cancel();
+        if let Some(job) = &*self.job.borrow() {
+            job.cancel.cancel();
+        }
         if let Some(ui) = self.ui() {
             ui.global::<JobState>().set_cancelling(true);
         }
     }
 
+    /// Cancels a running job and waits until it has cleaned up.
+    fn stop_and_wait(&self) {
+        if let Some(job) = self.job.borrow_mut().take() {
+            job.cancel.cancel();
+            // The thread catches panics itself.
+            let _ = job.thread.join();
+        }
+    }
+
+    /// Runs `work` on its own thread, with progress shown at the bottom of the window. Then `done`
+    /// gets its result on the UI thread, or `None` if it panicked. `done` isn't called if the app
+    /// is quitting.
+    pub(crate) fn start_job<R: Send + 'static>(
+        &self,
+        quit_question: &'static str,
+        work: impl FnOnce(&CancelFlag, &mut dyn FnMut(Progress)) -> R + Send + 'static,
+        done: impl FnOnce(&Rc<App>, Option<R>) + Send + 'static,
+    ) {
+        let Some(ui) = self.ui() else { return };
+        if self.running() {
+            return;
+        }
+        let job_state = ui.global::<JobState>();
+        job_state.set_fraction(0.0);
+        job_state.set_text("Starting...".into());
+        job_state.set_cancelling(false);
+        job_state.set_running(true);
+
+        let cancel = Arc::new(CancelFlag::default());
+        let flag = cancel.clone();
+        let thread = thread::spawn(move || {
+            let mut last = None;
+            let mut progress = |progress: Progress| {
+                if last.is_none_or(|last: Instant| last.elapsed() >= PROGRESS_INTERVAL) {
+                    last = Some(Instant::now());
+                    on_ui_thread(move |app| app.show_progress(&progress));
+                }
+            };
+            let result = panic::catch_unwind(AssertUnwindSafe(|| work(&flag, &mut progress)));
+            on_ui_thread(move |app| {
+                app.stop_and_wait();
+                if !app.job_ended() {
+                    done(app, result.ok());
+                }
+            });
+        });
+        *self.job.borrow_mut() = Some(Job {
+            cancel,
+            thread,
+            quit_question,
+        });
+    }
+
+    fn show_progress(&self, progress: &Progress) {
+        if let Some(ui) = self.ui() {
+            let state = ui.global::<JobState>();
+            state.set_fraction(progress.fraction());
+            state.set_text(progress.current.as_str().into());
+        }
+    }
+
     /// Called when a job has ended. Returns whether the app is quitting, so nothing needs to be
     /// shown.
-    pub(crate) fn job_ended(&self) -> bool {
+    fn job_ended(&self) -> bool {
         if let Some(ui) = self.ui() {
             ui.global::<JobState>().set_running(false);
         }
@@ -130,6 +221,16 @@ impl App {
             quit();
         }
         self.quitting.get()
+    }
+
+    /// Shows what a job did, with a button that opens `output`.
+    pub(crate) fn show_summary(&self, title: &str, text: &str, output: PathBuf) {
+        let Some(ui) = self.ui() else { return };
+        *self.last_output.borrow_mut() = output;
+        let dialog = ui.global::<SummaryDialog>();
+        dialog.set_title(title.into());
+        dialog.set_text(text.into());
+        dialog.set_open(true);
     }
 }
 
@@ -174,6 +275,17 @@ fn connect_menu(app: &Rc<App>, ui: &MainWindow) {
     ui.global::<JobState>().on_cancel(move || {
         if let Some(app) = me.upgrade() {
             app.cancel_job();
+        }
+    });
+}
+
+fn connect_summary(app: &Rc<App>, ui: &MainWindow) {
+    let me = Rc::downgrade(app);
+    ui.global::<SummaryDialog>().on_open_output(move || {
+        let Some(app) = me.upgrade() else { return };
+        let result = open_folder(&app.last_output.borrow());
+        if let Err(e) = result {
+            message::inform(&app, "Open output folder", &format!("{e:#}"));
         }
     });
 }
