@@ -1,0 +1,353 @@
+# 01: X-Live Rust, phased implementation plan
+
+## 1. Goal
+
+A basic Windows GUI app, written in Rust, for recordings made by the X-Live SD card expansion of
+the Behringer X32 / Midas M32. It has two jobs:
+
+- **Split:** turn X-Live sessions (8, 16 or 32 channel WAVs) into one WAV per channel or stereo
+  pair. Replaces `X32Xlive_Wav.c`.
+- **Merge:** turn separate WAVs into a session the X-Live card can play. Replaces
+  `X32Wav_Xlive.c`.
+
+Both C programs are in `sources/X32-Behringer/`. The project scaffold comes from `../rtsp-rust`.
+
+**Not in version 1:** a command line, Linux or macOS builds, an installer, audio playback,
+resampling, REAPER marker export, and joining a recording that continues on a second SD card.
+
+### 1.1 Decisions from the interview
+
+| # | Decision |
+|---|---|
+| D1 | **Keep the X-Live format; redesign the workflow.** Matching the C tools' options or output byte for byte is not a goal. |
+| D2 | **Windows only.** Avoid needless OS-specific code, but don't build or test elsewhere. |
+| D3 | **GUI only.** All logic lives in a library crate, so a CLI could be added later. |
+| D4 | **Split in batches.** Open an `X_LIVE` folder or a single session, list the sessions, tick several, split in one run. |
+| D5 | Split options: choose and name channels, names from a scene file, 8/16/24/32-bit output (default 24), skip silent channels, stereo pairs. |
+| D6 | **One output folder per session**, named by date and time, plus the session name if it has one. |
+| D7 | Outputs over 4 GB use **RF64**; smaller ones are plain WAV. |
+| D8 | **Flexible merge input:** any file names, 16/24/32-bit, mono or stereo (a stereo file fills two adjacent channels). Short files are padded with silence. Mixed sample rates are refused. |
+| D9 | Markers: enter or load them when merging; when splitting, export them as **cue points** in the WAVs and as **`markers.txt`** (seconds). |
+| D10 | An existing session can be renamed (writes to `SE_LOG.BIN`). |
+| D11 | **Named presets** for channel setups; the last setup is restored at start. |
+| D12 | Name: **X-Live Rust** (`xlive-rust.exe`; crates `xlive-core` and `xlive-app`). |
+| D13 | Licence: **GPL-3.0-or-later**, crediting Patrick-Gilles Maillot. Slint is used under its GPLv3 option. |
+| D14 | Delivery: **one portable exe** on a GitHub release. |
+
+### 1.2 Defaults chosen without asking
+
+Change any of these before the phase that uses them.
+
+- Silence threshold: a peak of **-70 dBFS**, adjustable (the measurements are in §2.3).
+- File names get a channel number by default: `01_Kick.wav`, and `05-06_Keys.wav` for a pair. The
+  number can be switched off.
+- Merge also accepts 32-bit float, which many DAWs export. Values outside ±1.0 are clipped, and the
+  app reports how many.
+- Reducing to 16 or 8 bits rounds and saturates. No dither in version 1.
+- Existing output is never overwritten. If a session's folder exists, the new one gets ` (2)`.
+
+## 2. The X-Live format
+
+All integers are little-endian. "Confirmed" means checked against the 9 example sessions in
+`D:\Audio Production\XLive Recordings\X_LIVE`.
+
+### 2.1 Session folder and `SE_LOG.BIN`
+
+The folder name is 8 hex digits holding a FAT-style timestamp:
+`(year-1980)<<25 | month<<21 | day<<16 | hour<<11 | minute<<5 | second/2`.
+For example, `5D094B71` is 2026-08-09 09:27:34. The folder holds `SE_LOG.BIN` and takes named in
+hex: `00000001.WAV`, ... `00000009.WAV`, `0000000A.WAV`.
+
+`SE_LOG.BIN` is 2048 bytes (confirmed):
+
+| Offset | Size | Content |
+|---|---|---|
+| 0 | 4 | Session ID (same value as the folder name) |
+| 4 | 4 | Channels: 8, 16 or 32 |
+| 8 | 4 | Sample rate: 44100 or 48000 |
+| 12 | 4 | Session ID again |
+| 16 | 4 | Number of takes |
+| 20 | 4 | Number of markers |
+| 24 | 4 | Length in frames (one sample for every channel) |
+| 28 | 256 × 4 | Size of each take in 32-bit samples, all channels counted (data bytes / 4) |
+| 1052 | 125 × 4 | Markers as frame positions; at most 100 are used |
+| 1552 | 16 | Session name, NUL padded; empty if unnamed |
+| 1568 | 480 | Zeros |
+
+### 2.2 Take files
+
+Each take has a 32 KB header, then interleaved audio (confirmed):
+
+| Offset | Content |
+|---|---|
+| 0 | `RIFF`, file size - 8, `WAVE` |
+| 12 | `fmt `, 16, PCM (1), channels, rate, bytes/s, block align, 32 bits |
+| 36 | `JUNK`, 32716 |
+| 32760 | `data`, data size |
+| 32768 | Samples: 24 bits in the top 3 bytes of each 32-bit word, low byte 0 |
+
+- The data size is a multiple of 32 KB.
+- The C merge tool caps a take at `0xFFFF0000` data bytes. That value is a whole number of frames
+  for 8, 16 and 32 channels.
+
+The C merge tool also writes a fake `data` header inside the JUNK area, at offset 512. We start
+without it. If the console refuses our sessions, try it first.
+
+### 2.3 What the example recordings cover
+
+All 9 sessions are 16 channels, 48 kHz, single-take, with no name and no markers. They range from
+104 MB to 904 MB.
+
+Peak levels per channel:
+
+| Channels | Peak |
+|---|---|
+| Clearly in use | -38 dBFS or louder (the quietest was -34) |
+| Quiet or unused | -78 to -99 dBFS |
+
+So -70 dBFS separates the two groups in these files. In `5D104E80` every channel is below
+-88 dBFS, so "skip silent" would write nothing. The app must report that rather than look broken.
+
+**Not covered by real data:** multiple takes, 8 or 32 channels, 44.1 kHz, markers, names and scene
+files. These need generated fixtures, plus the console checks in Phase 6.
+
+### 2.4 C behaviour we deliberately change
+
+| C tools | X-Live Rust |
+|---|---|
+| 8-bit output is written as signed samples | Unsigned, as WAV requires |
+| Most read and write errors are ignored | Every error is reported with its file name |
+| Sizes over 4 GB wrap around | RF64 |
+| Merge drops up to 32 KB of audio at the end | Pad with silence to the next 32 KB boundary |
+| Merge records the untrimmed length in `SE_LOG.BIN` | The length matches the audio written |
+| Merge builds the session ID from UTC | Local time |
+| The window is blocked while working | Background thread with progress and Cancel |
+| Split follows take files until one is missing | Check takes against `SE_LOG.BIN`; a missing take is an error |
+
+## 3. Architecture
+
+```
+x32-sd-splitter-rust/
+  Cargo.toml              workspace, shared versions and lints (from rtsp-rust)
+  crates/
+    xlive-core/           no GUI code
+      src/
+        session.rs        session ID, SE_LOG.BIN read/write, folder scan, rename
+        wav/              chunk reader, WAV/RF64 writer, cue points
+        sample.rs         sample format conversion
+        split.rs          split job
+        merge.rs          merge job
+        scene.rs          channel names from .scn files
+        markers.rs        marker text parsing and writing
+        names.rs          safe, unique Windows file names
+        config.rs         settings and presets (JSON, atomic save)
+        job.rs            progress, cancel flag
+        logging.rs, paths.rs, error.rs
+    xlive-app/            binary `xlive-rust`
+      src/main.rs, src/ui/{mod,app,split_tab,merge_tab,files,message}.rs
+      ui/{app,split,merge,dialogs,common}.slint
+  docs/
+  sources/                upstream C code, git-ignored
+```
+
+**Jobs.** A job runs on one `std::thread`. It takes a plain settings struct, an `AtomicBool` for
+cancelling and a progress callback. The UI receives progress through
+`slint::invoke_from_event_loop`, at most about 10 times a second. Tokio is not needed.
+
+**Reading and writing.** Split reads blocks of whole frames, a few MB at a time, de-interleaves
+them in memory, and writes each output through its own buffer. Files are never loaded whole.
+
+**Unfinished output.** Split writes `*.part` files and renames them when the session finishes.
+Cancel or an error removes that session's partial output. Sessions already finished are kept.
+
+**Source safety.** Split opens the source read-only. Only Rename writes to it.
+
+**Crates:** `slint` and `slint-build` (~1.18), `rfd`, `anyhow`, `thiserror`, `serde`, `serde_json`,
+`directories`, `chrono`, `fs4` (free disk space), `tracing`, `tracing-subscriber`,
+`tracing-appender`, `winresource`, and `tempfile` for tests. WAV code is written by hand: we need
+RF64, cue points and the X-Live header, and the parts we use are small.
+
+### 3.1 What to take from `../rtsp-rust`
+
+| Take | From | Change |
+|---|---|---|
+| Workspace, lints, release profile | `Cargo.toml`, `clippy.toml`, `rustfmt.toml`, `rust-toolchain.toml` | Only the crates above; version 0.1.0; add the licence |
+| Static C runtime | `.cargo/config.toml` | Drop the Opus and CMake settings |
+| Dev tasks | `mise.toml` | Keep `fmt`, `lint`, `test`, `ci` |
+| Build script, manifest | `crates/rtspcam-app/build.rs`, `res/app.manifest` | New names; keep DPI and long-path settings |
+| Startup and fatal error box | `crates/rtspcam-app/src/main.rs`, `src/ui/mod.rs` | Drop cameras, headless, tray, single instance |
+| Widgets, message sheet, file dialogs | `ui/common.slint`, `ui/dialogs.slint`, `src/ui/message.rs`, `src/ui/files.rs` | Add folder pickers |
+| Settings store, paths, logging | `rtspcam-core/src/config/{store,migrate}.rs`, `paths.rs`, `logging.rs` | No file watching, no secrets; use `CopyThenRename` |
+| CI and release | `.github/workflows/*.yml`, `.claude/commands/release.md` | Windows only; attach the exe, no installer |
+
+Leave out the platform, engine, IPC, pipeline, vcam, ONVIF, audio and Discord crates.
+
+## 4. User interface
+
+One window with two tabs, following the system's light or dark theme. A bar at the bottom shows
+progress, the current file and Cancel. One job runs at a time.
+
+**Split tab**
+
+```
+Source  [D:\...\X_LIVE                     ] [Browse]
+ [x] 2026-08-09 09:27:34   16 ch  48 kHz  00:44   (unnamed)   [Rename]
+ [x] 2026-08-09 09:30:02   16 ch  48 kHz  00:39   (unnamed)
+
+Preset  [Sunday band v] [Save as] [Delete]      [Names from scene...]
+ Ch  Extract  Name           Stereo with next
+  1   [x]     Kick            [ ]
+  5   [x]     Keys            [x]
+  6    -      (right of 5)
+
+Output [E:\Multitracks] [Browse]   Bits [24 v]   [x] Number file names
+[x] Skip silent channels below [-70] dBFS   [x] Export markers
+[ Split 2 sessions ]
+```
+
+- The channel setup applies to every ticked session. Rows beyond a session's channel count are
+  ignored for that session and listed in the summary.
+- With "skip silent" on, a stereo pair is kept if either side has signal.
+- The finish summary lists each session's files, skipped channels, warnings and elapsed time.
+
+**Merge tab**
+
+```
+[Add files...] [Remove] [Up] [Down]
+ Ch    File             Format          Length
+ 1     kick.wav         24-bit mono     03:12
+ 2-3   keys.wav         24-bit stereo   03:10  (padded 2 s)
+Session size: 8 channels, 48 kHz, 03:12
+Session name [Sunday        ] (16 characters)
+Markers (seconds) [1.2, 15, 63.5        ] [Load file...]
+Output  [E:\X_LIVE] [Browse]      [ Merge ]
+```
+
+- Channels follow list order. Unused channels, up to the next of 8, 16 or 32, are silent.
+- Problems (mixed sample rates, more than 32 channels) appear in the list and disable Merge.
+
+## 5. Phases
+
+Each phase ends with `mise run ci` passing and something that can be checked.
+
+### Phase 0: Scaffold
+
+1. `git init`. Git-ignore `target/` and `sources/` (a nested clone), and record the upstream URL and
+   commit in the README.
+2. Copy and adapt the files in §3.1. Add `LICENSE` (GPL-3.0) and a README with credits.
+3. Show an empty window with the two tabs. Set up logging and the fatal error box.
+4. Add the Windows CI workflow.
+
+**Done when:** `xlive-rust.exe` opens the window, and `fmt`, `clippy` and `test` pass locally. CI is
+checked once a GitHub repository exists.
+
+### Phase 1: Format library
+
+1. `session.rs`: session ID to and from date and time; `SE_LOG.BIN` read and write; folder scan that
+   accepts an `X_LIVE` folder or a single session and lists damaged sessions with the reason.
+2. `wav`: a chunk reader that skips unknown chunks, honours odd-size padding and checks sizes against
+   the file; the X-Live take header; a WAV writer with cue points. The writer reserves space for
+   `ds64` so a file can become RF64 when it is finished.
+3. `sample.rs`: conversions between the X-Live word and 8/16/24/32-bit integer and 32-bit float.
+4. A test helper that generates small sessions with any channel count, take count, markers and name.
+
+**Done when:**
+- Unit tests cover the layouts in §2, including a truncated `SE_LOG.BIN` and bad sizes.
+- The RF64 switch is tested with a lowered size limit, not a 4 GB file.
+- An ignored test that reads the folder in `XLIVE_TEST_DATA` parses all 9 example sessions, and
+  re-encoding each `SE_LOG.BIN` gives identical bytes.
+
+### Phase 2: Split engine
+
+1. The split job: several sessions, channel selection, stereo pairs, bit depths, takes joined.
+2. Skip silent: track each output's peak while writing, then delete silent outputs at the end. This
+   reads the SD card only once.
+3. Marker export: cue points and `markers.txt`.
+4. Safe file names: illegal characters, reserved names such as `CON`, and duplicates.
+5. Checks before starting: free disk space, and output not inside a source session.
+6. Progress, cancel and clean-up.
+
+**Done when:**
+- Generated sessions with 1 and 3 takes, at 8, 16 and 32 channels, split to the expected samples.
+- Cancelling leaves no `.part` files.
+- On one example session, the 24-bit samples match those from the C tool, or from an independent
+  script if the C tool can't be built.
+
+### Phase 3: Split tab
+
+1. Session list, channel table, options, folder pickers, progress and summary.
+2. Settings and presets in `%APPDATA%\XLiveRust\config.json`; restore the last setup at start.
+3. Rename: validate (16 ASCII characters), confirm, then write only the 16 name bytes and read them
+   back. Explain the failure if the card is write-protected.
+
+**Done when:** all 9 example sessions split in one run from the GUI, the window stays responsive, the
+files open in a DAW, and presets survive a restart. Test Rename on a copy, never on the originals.
+
+This is the first useful build. Tag it `v0.1.0` if you want an early release; that means doing the
+release workflow from Phase 6 now.
+
+### Phase 4: Scene names
+
+1. Parse `/ch/NN/config "name" icon colour source` lines, including empty and unquoted names.
+2. Map names as the C tool does: recorded channel *n* takes the name of the first console channel
+   whose source is *n*, or else the name of console channel *n*. Empty names become `Ch 01`.
+3. Fill the channel table, which stays editable, so the user can correct a wrong mapping.
+
+The source number only matches the recorded channel if the card's routing is the plain 1-32 layout.
+Say so in the UI.
+
+**Done when:** tests pass on hand-written lines based on the upstream README, and on a real `.scn`
+file exported from your console (see §7).
+
+### Phase 5: Merge
+
+1. Input inspection, channel assignment and validation.
+2. The merge job: convert, pad, interleave, divide into takes, write `SE_LOG.BIN` last. Build in a
+   temporary folder and rename it at the end. If the session ID is taken, add 2 seconds.
+3. Markers from text or a file, separated by commas, spaces or new lines. At most 100, sorted;
+   reject any past the end of the session.
+4. The Merge tab.
+
+**Done when:**
+- Splitting a session and merging the result gives the same samples, apart from padding.
+- Take division is tested with a lowered take size.
+- Markers survive a round trip through `markers.txt`, to within one sample.
+
+### Phase 6: Console checks and release
+
+1. Check on the console, with a spare SD card:
+   - a merged 8, 16 and 32 channel session loads and plays, with the right channels;
+   - its name and markers appear;
+   - a merged session of more than one take (over 4 GB) plays across the join;
+   - a session renamed by the app still loads;
+   - the session's date and time display correctly.
+2. Record on the console a session with a name and markers, and one over 4 GB if practical. Add them
+   to the test folder and repeat the Phase 1 to 3 checks.
+3. Open an RF64 output (over 4 GB) in your DAW.
+4. Write the README: usage, screenshots, limits, licence and credits.
+5. Release workflow: on a `v*` tag, check it matches `Cargo.toml`, build, and attach
+   `xlive-rust.exe`. The exe is unsigned, so the README explains the SmartScreen warning.
+
+**Done when:** the console checks are recorded in `docs/`, and the released exe runs on a PC without
+Rust or the Visual C++ redistributable.
+
+## 6. Risks
+
+| Risk | Response |
+|---|---|
+| The console rejects merged sessions | Test a small merged session on the console as soon as Phase 5 writes one, before building the tab. Compare its header with a real take, then try the C tool's extra `data` header (§2.2). |
+| Real multi-take sessions differ from the C code's description | Get a real one early if you can. Until then, multi-take support is verified only on generated data. |
+| "Skip silent" drops a channel that mattered | Adjustable threshold; the summary names every skipped channel and its peak; the source is untouched. |
+| A wrong write damages a recording | Only Rename writes to a source; it changes 16 bytes and asks first. |
+| 32 outputs at once are slow on hard disks | Large per-file buffers; measure in Phase 2 with the 904 MB session. |
+| Outputs over 4 GB on a FAT32 drive fail | Report the limit clearly and suggest exFAT or NTFS. |
+
+## 7. Needed from you
+
+| What | Needed by |
+|---|---|
+| GitHub repository name, and whether it is public | End of Phase 0 (for CI) |
+| A `.scn` file exported from the console | Phase 4 |
+| A spare SD card and time at the console | Phase 5 (first load test), Phase 6 |
+| A session with a name and markers, ideally also one over 4 GB | As early as possible; Phase 6 at the latest |
+| Which DAW you use, to check cue points and RF64 | Phase 3 |
