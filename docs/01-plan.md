@@ -2,8 +2,7 @@
 
 ## 0. Progress
 
-As of 2026-12-03. Phases 0 to 6 are merged to `master`. Phase 7 (playback) is on branch
-`feat/session-playback`.
+As of 2026-12-03. Phases 0 to 7 are merged to `master`. The latest release is v0.2.0.
 
 | Phase | State |
 |---|---|
@@ -14,7 +13,7 @@ As of 2026-12-03. Phases 0 to 6 are merged to `master`. Phase 7 (playback) is on
 | 4. Scene names | **Built and checked locally**, except on a real `.scn` file from the console. |
 | 5. Merge | **Built and checked locally. Not done:** the X32 hasn't loaded a merged session yet. |
 | 6. Console checks and release | **v0.1.0 released** on 2026-12-03, with merge marked untested. **Not done:** every console check (`02-console-checks.md`). |
-| 7. Playback | **Built and checked locally**, on a 48 kHz sound output only. |
+| 7. Playback | **Built and checked locally**, on a 48 kHz sound output only. Merged (PR #5) and **released in v0.2.0** on 2026-12-03, with merge still marked untested. |
 
 **Phase 0, checked:** format, clippy, the one test (logging) and the release build pass. The release
 exe opens its window; both tabs, About and Quit work; it writes its log file. The exe is 14.5 MB, and
@@ -166,6 +165,9 @@ on a PC without Rust or the Visual C++ redistributable.
   seek bar, playing to the end and playing again from the start; ticking and unticking channels
   while playing; switching to another session; **Close**; quitting while loaded. The log shows the
   sound output was used (48 kHz, 2 channels) and no errors.
+
+**Phase 7, released:** `v0.2.0` (2026-12-03), at the merge of PR #5. You again chose to release
+before any console check, so the release notes say that merged sessions are untested on a console.
 
 **Phase 7, not checked:** listening by ear (the checks show that the sound card took the audio, not
 how it sounded), a 44.1 kHz session or sound output on real hardware, a sound output with more than
