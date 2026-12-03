@@ -2,20 +2,20 @@
 
 ## 0. Progress
 
-As of 2026-12-03. Phase 0 is merged to `master`; phase 1 is in the working tree on `develop`.
+As of 2026-12-03. Phase 0 is merged to `master`; phase 1 is on branch `feat/phase-1-format-library`.
 
 | Phase | State |
 |---|---|
 | 0. Scaffold | **Built and checked locally.** Merged. On GitHub, format, clippy and tests passed; the release build was still running when this was written. |
-| 1. Format library | **Built and checked locally.** Not committed yet. |
+| 1. Format library | **Built and checked locally.** CI has not run on it yet. |
 | 2 to 6 | Not started |
 
 **Phase 0, checked:** format, clippy, the one test (logging) and the release build pass. The release
 exe opens its window; both tabs, About and Quit work; it writes its log file. The exe is 14.5 MB, and
 no Visual C++ runtime DLL names were found in it.
 
-**Phase 0, not checked:** the CI release build, "Open logs folder", the startup error box, light mode, and running on a
-PC without Rust. The app has no icon of its own yet.
+**Phase 0, not checked:** the CI release build, "Open logs folder", the startup error box, light
+mode, and running on a PC without Rust. The app has no icon of its own yet.
 
 **Phase 1, checked:** the "Done when" list, including the ignored test on all 9 example recordings:
 
@@ -196,7 +196,7 @@ x32-sd-splitter-rust/
     xlive-core/           no GUI code
       src/
         session.rs        session ID, SE_LOG.BIN read/write, folder scan, rename
-        wav/              chunk reader, WAV/RF64 writer, cue points
+        wav/              chunk reader, WAV/RF64 writer, cue points, X-Live take header
         sample.rs         sample format conversion
         split.rs          split job
         merge.rs          merge job
@@ -206,6 +206,7 @@ x32-sd-splitter-rust/
         config.rs         settings and presets (JSON, atomic save)
         job.rs            progress, cancel flag
         logging.rs, paths.rs, error.rs
+        fixtures.rs       generated sessions, for tests only
     xlive-app/            binary `xlive-rust`
       src/main.rs, src/ui/{mod,app,split_tab,merge_tab,files,message}.rs
       ui/{app,split,merge,dialogs,common}.slint

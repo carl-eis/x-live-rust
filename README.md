@@ -9,7 +9,8 @@ and Midas M32.
 ## Status
 
 Early development: the app opens a window with empty Split and Merge tabs. **Splitting and merging
-don't work yet.** The [implementation plan](docs/01-plan.md) has the design, the X-Live file format
+don't work yet.** The library that reads and writes the X-Live format is in place, but the window
+doesn't use it. The [implementation plan](docs/01-plan.md) has the design, the X-Live file format
 and the phases.
 
 | Phase | Content | State |
@@ -52,6 +53,13 @@ cargo build --release    # target\release\xlive-rust.exe
 ```
 
 With [mise](https://mise.jdx.dev), `mise run ci` runs the same checks as CI.
+
+One test is skipped by default because it needs console recordings. It only reads them:
+
+```powershell
+$env:XLIVE_TEST_DATA = 'D:\path\to\X_LIVE'
+cargo test -p xlive-core -- --ignored
+```
 
 Logs are in `%LOCALAPPDATA%\XLiveRust\logs` (**Help > Open logs folder**). Set `XLIVE_LOG=debug` for
 more detail.
