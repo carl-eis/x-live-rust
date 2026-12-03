@@ -2,6 +2,16 @@
 
 import { Palette } from "std-widgets.slint";
 
+// The running job, shown at the bottom of the window.
+export global JobState {
+    in property <bool> running;
+    in property <bool> cancelling;
+    // From 0 to 1.
+    in property <float> fraction;
+    in property <string> text;
+    callback cancel();
+}
+
 // Plain text in the style's text colour.
 export component Label inherits Text {
     color: Palette.foreground;

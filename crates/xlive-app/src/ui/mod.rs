@@ -2,7 +2,9 @@
 //! properties and handles the callbacks. Everything here runs on the UI thread.
 
 mod app;
+mod files;
 mod message;
+mod split_tab;
 
 /// The Rust API generated from `ui/app.slint`.
 #[allow(

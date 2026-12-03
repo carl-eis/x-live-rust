@@ -1,11 +1,387 @@
 // The Split tab.
 
-import { Label } from "common.slint";
+import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette } from "std-widgets.slint";
+import { ErrorText, JobState, Label, Row } from "common.slint";
+
+export struct SessionRow {
+    selected: bool,
+    // False for a damaged session; `details` is the reason then.
+    usable: bool,
+    title: string,
+    name: string,
+    details: string,
+}
+
+export struct ChannelRow {
+    number: int,
+    extract: bool,
+    name: string,
+    stereo: bool,
+    // The right side of the channel above, so its own settings don't count.
+    right-side: bool,
+}
+
+export global SplitState {
+    in-out property <string> source;
+    in property <[SessionRow]> sessions;
+    // Shown instead of an empty session list.
+    in property <string> sessions-text;
+    in property <int> selected-count;
+    in property <[ChannelRow]> channels;
+    // The first one is "(none)": changing a ComboBox's model always selects an entry.
+    in property <[string]> presets;
+    in-out property <int> preset;
+    in-out property <string> output;
+    in property <[string]> bit-depths;
+    in-out property <int> bit-depth;
+    in-out property <bool> number-names;
+    in-out property <bool> skip-silent;
+    in-out property <string> silence;
+    in-out property <bool> markers;
+    in property <string> error;
+
+    callback browse-source();
+    callback scan();
+    callback select-sessions(bool);
+    // A session was ticked or unticked.
+    callback sessions-changed();
+    callback rename(int);
+    callback select-channels(bool);
+    // A channel's "extract" or "stereo" changed.
+    callback channels-changed();
+    callback preset-chosen();
+    callback save-preset();
+    callback delete-preset();
+    callback browse-output();
+    callback split();
+}
+
+component SessionList inherits VerticalLayout {
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 8px;
+        Label {
+            text: "Sessions";
+            font-weight: 600;
+            horizontal-stretch: 1;
+        }
+
+        Button {
+            text: "All";
+            accessible-label: "Select all sessions";
+            clicked => {
+                SplitState.select-sessions(true);
+            }
+        }
+
+        Button {
+            text: "None";
+            accessible-label: "Select no sessions";
+            clicked => {
+                SplitState.select-sessions(false);
+            }
+        }
+    }
+
+    Rectangle {
+        vertical-stretch: 1;
+        border-width: 1px;
+        border-color: Palette.border;
+        border-radius: 4px;
+        if SplitState.sessions.length == 0: Label {
+            width: parent.width - 24px;
+            text: SplitState.sessions-text;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        ListView {
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            for row[index] in SplitState.sessions: HorizontalLayout {
+                height: 48px;
+                padding-left: 8px;
+                padding-right: 16px;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    CheckBox {
+                        enabled: row.usable;
+                        checked <=> row.selected;
+                        accessible-label: row.title;
+                        toggled => {
+                            SplitState.sessions-changed();
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Label {
+                        text: row.name == "" ? row.title : row.title + "   " + row.name;
+                        overflow: elide;
+                    }
+
+                    if row.usable: Label {
+                        text: row.details;
+                        opacity: 0.7;
+                        overflow: elide;
+                    }
+                    if !row.usable: ErrorText {
+                        text: row.details;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+                }
+
+                if row.usable: VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Rename";
+                        enabled: !JobState.running;
+                        clicked => {
+                            SplitState.rename(index);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component ChannelTable inherits VerticalLayout {
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 8px;
+        Label {
+            text: "Preset";
+        }
+
+        ComboBox {
+            horizontal-stretch: 1;
+            min-width: 100px;
+            accessible-label: "Preset";
+            model: SplitState.presets;
+            current-index <=> SplitState.preset;
+            selected => {
+                SplitState.preset-chosen();
+            }
+        }
+
+        Button {
+            text: "Save as";
+            clicked => {
+                SplitState.save-preset();
+            }
+        }
+
+        Button {
+            text: "Delete";
+            enabled: SplitState.preset > 0;
+            clicked => {
+                SplitState.delete-preset();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        Label {
+            text: "Channels";
+            font-weight: 600;
+            horizontal-stretch: 1;
+        }
+
+        Button {
+            text: "All";
+            accessible-label: "Extract all channels";
+            clicked => {
+                SplitState.select-channels(true);
+            }
+        }
+
+        Button {
+            text: "None";
+            accessible-label: "Extract no channels";
+            clicked => {
+                SplitState.select-channels(false);
+            }
+        }
+    }
+
+    Rectangle {
+        vertical-stretch: 1;
+        border-width: 1px;
+        border-color: Palette.border;
+        border-radius: 4px;
+        ListView {
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            for row in SplitState.channels: HorizontalLayout {
+                height: 38px;
+                padding: 3px;
+                padding-left: 8px;
+                padding-right: 16px;
+                spacing: 8px;
+                CheckBox {
+                    width: 56px;
+                    text: row.number;
+                    accessible-label: "Extract channel " + row.number;
+                    enabled: !row.right-side;
+                    checked <=> row.extract;
+                    toggled => {
+                        SplitState.channels-changed();
+                    }
+                }
+
+                if row.right-side: Label {
+                    horizontal-stretch: 1;
+                    text: "(right of " + (row.number - 1) + ")";
+                    opacity: 0.7;
+                }
+                if !row.right-side: LineEdit {
+                    horizontal-stretch: 1;
+                    enabled: row.extract;
+                    placeholder-text: "Name";
+                    accessible-label: "Name of channel " + row.number;
+                    text <=> row.name;
+                }
+                if !row.right-side: CheckBox {
+                    text: "Stereo with next";
+                    accessible-label: "Stereo, channel " + row.number + " with next";
+                    enabled: row.extract && row.number < SplitState.channels.length;
+                    checked <=> row.stereo;
+                    toggled => {
+                        SplitState.channels-changed();
+                    }
+                }
+            }
+        }
+    }
+}
 
 export component SplitPage inherits VerticalLayout {
     padding: 10px;
-    Label {
-        text: "Splitting isn't available yet.";
-        horizontal-alignment: center;
+    spacing: 8px;
+    Row {
+        label: "Source";
+        label-width: 60px;
+        LineEdit {
+            accessible-label: "Source";
+            placeholder-text: "An X_LIVE folder, or a single session";
+            text <=> SplitState.source;
+            accepted => {
+                SplitState.scan();
+            }
+        }
+
+        Button {
+            text: "Browse";
+            accessible-label: "Browse for source";
+            clicked => {
+                SplitState.browse-source();
+            }
+        }
+
+        Button {
+            text: "Refresh";
+            clicked => {
+                SplitState.scan();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 12px;
+        SessionList {
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+        }
+
+        ChannelTable {
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+        }
+    }
+
+    Row {
+        label: "Output";
+        label-width: 60px;
+        LineEdit {
+            accessible-label: "Output";
+            placeholder-text: "Each session gets its own folder in here";
+            text <=> SplitState.output;
+        }
+
+        Button {
+            text: "Browse";
+            accessible-label: "Browse for output";
+            clicked => {
+                SplitState.browse-output();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        Label {
+            text: "Bits";
+            width: 60px;
+        }
+
+        ComboBox {
+            width: 80px;
+            accessible-label: "Bits";
+            model: SplitState.bit-depths;
+            current-index <=> SplitState.bit-depth;
+        }
+
+        CheckBox {
+            text: "Number file names";
+            checked <=> SplitState.number-names;
+        }
+
+        CheckBox {
+            text: "Export markers";
+            checked <=> SplitState.markers;
+        }
+
+        CheckBox {
+            text: "Skip silent channels below";
+            checked <=> SplitState.skip-silent;
+        }
+
+        LineEdit {
+            width: 60px;
+            accessible-label: "Silence threshold in dBFS";
+            enabled: SplitState.skip-silent;
+            text <=> SplitState.silence;
+        }
+
+        Label {
+            text: "dBFS";
+        }
+
+        Rectangle { }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        Button {
+            text: SplitState.selected-count == 1 ? "Split 1 session" : "Split " + SplitState.selected-count + " sessions";
+            primary: true;
+            enabled: SplitState.selected-count > 0 && !JobState.running;
+            clicked => {
+                SplitState.split();
+            }
+        }
+
+        ErrorText {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            text: SplitState.error;
+        }
     }
 }
