@@ -1,11 +1,181 @@
 // The Merge tab.
 
-import { Label } from "common.slint";
+import { Button, LineEdit, StandardTableView } from "std-widgets.slint";
+import { ErrorText, JobState, Label, Row } from "common.slint";
+
+export global MergeState {
+    // Channels, file, format, length, note.
+    in property <[[StandardListViewItem]]> files;
+    in-out property <int> current: -1;
+    // The session the files make, or empty.
+    in property <string> summary;
+    in-out property <string> name;
+    in-out property <string> markers;
+    in-out property <string> output;
+    // Why Merge can't start yet, or empty.
+    in property <string> problem;
+
+    callback add-files();
+    callback remove();
+    callback move-up();
+    callback move-down();
+    callback clear();
+    callback load-markers();
+    callback browse-output();
+    // The name, markers or output changed.
+    callback edited();
+    callback merge();
+}
 
 export component MergePage inherits VerticalLayout {
     padding: 10px;
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        Button {
+            text: "Add files...";
+            enabled: !JobState.running;
+            clicked => {
+                MergeState.add-files();
+            }
+        }
+
+        Button {
+            text: "Remove";
+            enabled: !JobState.running && MergeState.current >= 0;
+            clicked => {
+                MergeState.remove();
+            }
+        }
+
+        Button {
+            text: "Up";
+            accessible-label: "Move up";
+            enabled: !JobState.running && MergeState.current > 0;
+            clicked => {
+                MergeState.move-up();
+            }
+        }
+
+        Button {
+            text: "Down";
+            accessible-label: "Move down";
+            enabled: !JobState.running && MergeState.current >= 0
+                && MergeState.current < MergeState.files.length - 1;
+            clicked => {
+                MergeState.move-down();
+            }
+        }
+
+        Button {
+            text: "Clear";
+            accessible-label: "Remove all files";
+            enabled: !JobState.running && MergeState.files.length > 0;
+            clicked => {
+                MergeState.clear();
+            }
+        }
+
+        Label {
+            horizontal-stretch: 1;
+            horizontal-alignment: right;
+            text: "Channels follow the list order; a stereo file fills two.";
+            opacity: 0.7;
+            overflow: elide;
+        }
+    }
+
+    StandardTableView {
+        vertical-stretch: 1;
+        columns: [
+            { title: "Ch", min-width: 70px },
+            { title: "File", min-width: 160px, horizontal-stretch: 1 },
+            { title: "Format", min-width: 170px },
+            { title: "Length", min-width: 90px },
+            { title: "Note", min-width: 160px, horizontal-stretch: 1 },
+        ];
+        rows: MergeState.files;
+        current-row <=> MergeState.current;
+    }
+
     Label {
-        text: "Merging isn't available yet.";
-        horizontal-alignment: center;
+        text: MergeState.summary;
+        wrap: word-wrap;
+    }
+
+    Row {
+        label: "Session name";
+        LineEdit {
+            accessible-label: "Session name";
+            placeholder-text: "Optional, at most 16 characters";
+            text <=> MergeState.name;
+            edited => {
+                MergeState.edited();
+            }
+        }
+    }
+
+    Row {
+        label: "Markers";
+        LineEdit {
+            accessible-label: "Markers in seconds";
+            placeholder-text: "Optional: times in seconds, such as 1.2, 15, 63.5";
+            text <=> MergeState.markers;
+            edited => {
+                MergeState.edited();
+            }
+        }
+
+        Button {
+            text: "Load file...";
+            accessible-label: "Load markers from a file";
+            clicked => {
+                MergeState.load-markers();
+            }
+        }
+    }
+
+    Row {
+        label: "Output";
+        LineEdit {
+            accessible-label: "Output folder for the session";
+            placeholder-text: "The X_LIVE folder of an SD card";
+            text <=> MergeState.output;
+            edited => {
+                MergeState.edited();
+            }
+        }
+
+        Button {
+            text: "Browse";
+            accessible-label: "Browse for the session's output folder";
+            clicked => {
+                MergeState.browse-output();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        Button {
+            text: "Merge";
+            primary: true;
+            enabled: MergeState.problem == "" && !JobState.running;
+            clicked => {
+                MergeState.merge();
+            }
+        }
+
+        ErrorText {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            text: MergeState.problem;
+        }
+    }
+
+    Label {
+        text: "Merged sessions follow the format the X32 records, but haven't been tried on a console yet. Try one on your X32 before you rely on it.";
+        wrap: word-wrap;
+        opacity: 0.7;
     }
 }

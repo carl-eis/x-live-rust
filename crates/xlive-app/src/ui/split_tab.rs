@@ -1,28 +1,26 @@
 //! The Split tab: the session list, channel setup, presets, renaming, and running the split.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{self, AssertUnwindSafe};
+use std::fmt::Write as _;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::thread;
 
 use slint::{ComponentHandle as _, Model as _, ModelRc, SharedString, VecModel};
 use xlive_core::config::SplitConfig;
-use xlive_core::job::{CancelFlag, Progress};
 use xlive_core::sample::SampleFormat;
+use xlive_core::scene::Scene;
 use xlive_core::session::{self, FoundSession, SeLog, Session, SessionName};
-use xlive_core::split::{self, ChannelSetup, SplitError, SplitReport, SplitSettings};
+use xlive_core::split::{self, ChannelSetup, MAX_CHANNELS, SplitError, SplitReport, SplitSettings};
 
-use super::app::{App, on_ui_thread, open_folder};
-use super::generated::{ChannelRow, JobState, MainWindow, SessionRow, SplitState, SummaryDialog};
+use super::app::{App, on_ui_thread};
+use super::generated::{ChannelRow, MainWindow, SessionRow, SplitState};
 use super::{files, message};
 
 const BIT_DEPTHS: [u16; 4] = [8, 16, 24, 32];
 /// The entry above the presets, for when none is chosen.
 const NO_PRESET: &str = "(none)";
-const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub(crate) struct SplitTab {
@@ -32,36 +30,9 @@ pub(crate) struct SplitTab {
     channels: Rc<VecModel<ChannelRow>>,
     /// Counts scans, so that the result of an outdated one is ignored.
     scan: Cell<u64>,
-    job: RefCell<Option<Job>>,
-    /// Output folder of the last split.
-    last_output: RefCell<PathBuf>,
-}
-
-struct Job {
-    cancel: Arc<CancelFlag>,
-    thread: JoinHandle<()>,
 }
 
 impl SplitTab {
-    pub(crate) fn running(&self) -> bool {
-        self.job.borrow().is_some()
-    }
-
-    pub(crate) fn cancel(&self) {
-        if let Some(job) = &*self.job.borrow() {
-            job.cancel.cancel();
-        }
-    }
-
-    /// Cancels a running job and waits until it has cleaned up.
-    pub(crate) fn stop_and_wait(&self) {
-        self.cancel();
-        if let Some(job) = self.job.borrow_mut().take() {
-            // The thread catches panics itself.
-            let _ = job.thread.join();
-        }
-    }
-
     fn channel_setup(&self) -> Vec<ChannelSetup> {
         let rows = self.channels.iter();
         rows.map(|row| ChannelSetup {
@@ -151,16 +122,8 @@ pub(crate) fn connect(app: &Rc<App>, ui: &MainWindow) {
     on!(on_preset_chosen, |app| apply_preset(&app));
     on!(on_save_preset, |app| ask_preset_name(&app));
     on!(on_delete_preset, |app| delete_preset(&app));
+    on!(on_names_from_scene, |app| names_from_scene(&app));
     on!(on_split, |app| start(&app));
-
-    let me = Rc::downgrade(app);
-    ui.global::<SummaryDialog>().on_open_output(move || {
-        let Some(app) = me.upgrade() else { return };
-        let result = open_folder(&app.split.last_output.borrow());
-        if let Err(e) = result {
-            message::inform(&app, "Open output folder", &format!("{e:#}"));
-        }
-    });
 
     scan(app);
 }
@@ -419,7 +382,7 @@ fn session_details(session: &Session) -> String {
 }
 
 /// `mm:ss`, or `h:mm:ss` from an hour.
-fn duration(seconds: u32) -> String {
+pub(super) fn duration(seconds: u32) -> String {
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     if hours == 0 {
         format!("{minutes:02}:{seconds:02}")
@@ -486,7 +449,7 @@ fn rename(app: &App, folder: &Path, name: SessionName) {
 
 fn start(app: &Rc<App>) {
     let Some(ui) = app.ui() else { return };
-    if app.split.running() {
+    if app.running() {
         return;
     }
     let state = ui.global::<SplitState>();
@@ -502,29 +465,14 @@ fn start(app: &Rc<App>) {
     app.save_config();
 
     let folders = app.split.selected_folders();
-    *app.split.last_output.borrow_mut() = settings.output.clone();
-    let job_state = ui.global::<JobState>();
-    job_state.set_fraction(0.0);
-    job_state.set_text("Starting...".into());
-    job_state.set_cancelling(false);
-    job_state.set_running(true);
-
-    let cancel = Arc::new(CancelFlag::default());
-    let flag = cancel.clone();
-    let thread = thread::spawn(move || {
-        let mut last = None;
-        let mut progress = |progress: Progress| {
-            if last.is_none_or(|last: Instant| last.elapsed() >= PROGRESS_INTERVAL) {
-                last = Some(Instant::now());
-                on_ui_thread(move |app| show_progress(app, &progress));
-            }
-        };
-        let result = panic::catch_unwind(AssertUnwindSafe(|| {
-            split::split(&folders, &settings, &flag, &mut progress)
-        }));
-        on_ui_thread(move |app| finished(app, result.ok()));
-    });
-    *app.split.job.borrow_mut() = Some(Job { cancel, thread });
+    let output = settings.output.clone();
+    let question = "A split is still running. Stop it and quit? The session being split is \
+                    removed from the output folder; finished sessions are kept.";
+    app.start_job(
+        question,
+        move |cancel, progress| split::split(&folders, &settings, cancel, progress),
+        move |app, result| finished(app, result, output),
+    );
 }
 
 /// The settings from the tab's fields, or what is wrong with them.
@@ -556,22 +504,9 @@ fn settings(app: &App, state: &SplitState<'_>) -> Result<SplitSettings, String> 
     })
 }
 
-fn show_progress(app: &App, progress: &Progress) {
-    if let Some(ui) = app.ui() {
-        let state = ui.global::<JobState>();
-        state.set_fraction(progress.fraction());
-        state.set_text(progress.current.as_str().into());
-    }
-}
-
 /// `result` is `None` if the job panicked.
-fn finished(app: &App, result: Option<Result<SplitReport, SplitError>>) {
-    app.split.stop_and_wait();
-    if app.job_ended() {
-        return;
-    }
-    let Some(ui) = app.ui() else { return };
-    let (title, text) = match result {
+fn finished(app: &App, result: Option<Result<SplitReport, SplitError>>, output: PathBuf) {
+    match result {
         Some(Ok(report)) => {
             let all_ok = report.sessions.iter().all(|s| s.result.is_ok());
             let title = if all_ok {
@@ -579,23 +514,80 @@ fn finished(app: &App, result: Option<Result<SplitReport, SplitError>>) {
             } else {
                 "Split not completed"
             };
-            (title, report.to_string())
+            app.show_summary(title, &report.to_string(), output);
         }
-        Some(Err(e)) => {
-            message::inform(app, "Split", &format!("Nothing was split: {e}."));
-            return;
-        }
+        Some(Err(e)) => message::inform(app, "Split", &format!("Nothing was split: {e}.")),
         None => {
             let text = "The split stopped because of an error in the app. The logs folder (Help \
                         menu) has the details.";
             message::inform(app, "Split", text);
-            return;
         }
-    };
-    let dialog = ui.global::<SummaryDialog>();
-    dialog.set_title(title.into());
-    dialog.set_text(text.into());
-    dialog.set_open(true);
+    }
+}
+
+// ----- Names from a scene file -----
+
+fn names_from_scene(app: &Rc<App>) {
+    let Some(ui) = app.ui() else { return };
+    let me = Rc::downgrade(app);
+    let result = slint::spawn_local(async move {
+        let filters = [("X32 scene", &["scn"][..]), ("All files", &["*"][..])];
+        let Some(path) = files::pick_file(&ui, "Choose an X32 scene file", &filters).await else {
+            return;
+        };
+        let Some(app) = me.upgrade() else { return };
+        let text = match fs::read(&path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(e) => {
+                message::inform(&app, "Names from scene", &format!("Could not read it: {e}"));
+                return;
+            }
+        };
+        match Scene::parse(&text) {
+            Ok(scene) => apply_scene(&app, &scene, &path),
+            Err(e) => message::inform(&app, "Names from scene", &format!("{e}.")),
+        }
+    });
+    if let Err(e) = result {
+        tracing::error!(error = %e, "could not open the file dialog");
+    }
+}
+
+/// Puts the scene's names in the channel table, which stays editable, and says how they were
+/// matched.
+fn apply_scene(app: &App, scene: &Scene, path: &Path) {
+    let names = scene.recorded_names(MAX_CHANNELS);
+    let mut channels = app.split.channel_setup();
+    let mut moved = String::new();
+    let mut count = 0;
+    for (recorded, (channel, name)) in (1..).zip(channels.iter_mut().zip(&names)) {
+        let Some(name) = name else { continue };
+        channel.name = name.name.clone();
+        count += 1;
+        if name.console_channel != recorded {
+            let _ = writeln!(
+                moved,
+                "  Recorded channel {recorded}: console channel {} (\"{}\"), which takes input \
+                 {recorded}",
+                name.console_channel, name.name
+            );
+        }
+    }
+    app.split.show_channels(&channels);
+    tracing::info!(file = %path.display(), count, "names taken from a scene");
+
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut text = format!(
+        "Names for {count} channels were taken from {file}. Each recorded channel gets the name \
+         of the console channel whose source is the input with its number, or else of the \
+         console channel with its number.\n\nThis is only right if the card records local inputs 1 to 32 \
+         in order, as it does by default. Check the names, and correct them in the table if your \
+         card routing differs."
+    );
+    if !moved.is_empty() {
+        let _ = write!(text, "\n\nMatched by source:\n{moved}");
+    }
+    message::inform(app, "Names from scene", text.trim_end());
 }
 
 #[cfg(test)]

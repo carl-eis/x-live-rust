@@ -3,6 +3,7 @@
 
 mod app;
 mod files;
+mod merge_tab;
 mod message;
 mod split_tab;
 

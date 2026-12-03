@@ -4,21 +4,26 @@
 import { Button, LineEdit, TextEdit } from "std-widgets.slint";
 import { ErrorText, Label, Sheet } from "common.slint";
 
-// ----- A message or a yes/no question -----
+// ----- A message or a question -----
 
 export global MessageDialog {
     in property <bool> open;
     in property <string> title;
     in property <string> text;
     in property <bool> question;
-    callback answer(bool);
+    in property <string> yes-text: "Yes";
+    in property <string> no-text: "No";
+    // Adds a Cancel button. Without it, Escape counts as "no".
+    in property <bool> can-cancel;
+    // 1 for yes or OK, 0 for no, -1 for cancel.
+    callback answer(int);
 }
 
 export component MessageSheet inherits Sheet {
     title: MessageDialog.title;
     panel-width: 460px;
     cancel => {
-        MessageDialog.answer(false);
+        MessageDialog.answer(MessageDialog.can-cancel ? -1 : 0);
     }
 
     Label {
@@ -30,23 +35,29 @@ export component MessageSheet inherits Sheet {
         alignment: end;
         spacing: 8px;
         if MessageDialog.question: Button {
-            text: "Yes";
+            text: MessageDialog.yes-text;
             primary: true;
             clicked => {
-                MessageDialog.answer(true);
+                MessageDialog.answer(1);
             }
         }
         if MessageDialog.question: Button {
-            text: "No";
+            text: MessageDialog.no-text;
             clicked => {
-                MessageDialog.answer(false);
+                MessageDialog.answer(0);
+            }
+        }
+        if MessageDialog.question && MessageDialog.can-cancel: Button {
+            text: "Cancel";
+            clicked => {
+                MessageDialog.answer(-1);
             }
         }
         if !MessageDialog.question: Button {
             text: "OK";
             primary: true;
             clicked => {
-                MessageDialog.answer(true);
+                MessageDialog.answer(1);
             }
         }
     }

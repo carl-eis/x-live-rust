@@ -1,0 +1,63 @@
+name: Release
+
+# Builds xlive-rust.exe when a version tag is pushed (v0.1.0, ...) and attaches it to the GitHub
+# release for that tag. The exe is unsigned; the README explains the SmartScreen warning.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: short
+
+jobs:
+  exe:
+    name: Build and attach the exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        # `rustup show active-toolchain` alone would accept an outdated preinstalled stable.
+        run: rustup update --no-self-update stable && rustup toolchain install && cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check the tag matches the workspace version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "tag ${{ github.ref_name }} does not match Cargo.toml version $v" }
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build
+        run: cargo build --workspace --release --locked
+
+      # The C runtime is linked statically (.cargo/config.toml), so the exe must not name its DLLs.
+      - name: Check the exe needs no Visual C++ runtime
+        shell: pwsh
+        run: |
+          $exe = 'target/release/xlive-rust.exe'
+          $found = Select-String -Path $exe -Pattern 'VCRUNTIME140', 'MSVCP140', 'api-ms-win-crt-' -SimpleMatch -List
+          if ($found) { throw "xlive-rust.exe links the Visual C++ runtime: $($found.Pattern -join ', ')" }
+          "{0:N1} MB" -f ((Get-Item $exe).Length / 1MB)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xlive-rust-${{ github.ref_name }}
+          if-no-files-found: error
+          path: target/release/xlive-rust.exe
+
+      - name: Attach to the GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/release/xlive-rust.exe

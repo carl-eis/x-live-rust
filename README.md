@@ -3,15 +3,23 @@
 A Windows app for multitrack recordings made by the X-Live SD card expansion of the Behringer X32
 and Midas M32.
 
-- **Split** X-Live sessions into one WAV per channel or stereo pair.
+- **Split** X-Live sessions into one WAV per channel or stereo pair, with channel names typed in,
+  kept as presets, or taken from an X32 scene file.
 - **Merge** separate WAVs into a session the X-Live card can play.
+
+![The Split tab](docs/images/split.png)
 
 ## Status
 
-Early development: **splitting works, merging doesn't yet.** Splitting was tested on 16-channel
-console recordings of one take. Other channel counts, longer recordings (several takes) and markers
-were only tested on generated sessions. The [implementation plan](docs/01-plan.md) has the design, the
-X-Live file format, the phases, and what has and hasn't been checked.
+Early development. **Splitting works. Merging works, but merged sessions haven't been played on a
+console yet**, so try one on your X32 before you rely on it.
+
+Splitting was tested on 16-channel console recordings of one take. Merging writes exactly what the
+original `X32Wav_Xlive` tool writes for the same input, and a console recording that is split and
+merged again comes back with the same audio. Other channel counts, longer recordings (several takes),
+markers and scene files were only tested on generated files. The [implementation plan](docs/01-plan.md)
+has the design, the X-Live file format, and what has and hasn't been checked; the
+[console checks](docs/02-console-checks.md) list what still needs a console.
 
 | Phase | Content | State |
 |---|---|---|
@@ -19,16 +27,27 @@ X-Live file format, the phases, and what has and hasn't been checked.
 | 1 | X-Live and WAV format library | Built |
 | 2 | Split engine | Built |
 | 3 | Split tab, presets, session renaming | Built |
-| 4 | Channel names from scene files | Not started |
-| 5 | Merge | Not started |
-| 6 | Console checks and release | Not started |
+| 4 | Channel names from scene files | Built; not yet tried with a scene from a console |
+| 5 | Merge | Built; not yet tried on a console |
+| 6 | Console checks and release | Release workflow written; console checks to do |
+
+## Download
+
+When there is a release, `xlive-rust.exe` is attached to it on the
+[releases page](https://github.com/carl-eis/x-live-rust/releases). It is one portable file for
+64-bit Windows 10 and 11: there is nothing to install, and it needs no other software. Put it
+anywhere and run it.
+
+The exe isn't signed, so Windows SmartScreen may say "Windows protected your PC" the first time. Click
+**More info**, then **Run anyway**. If you'd rather not, build it yourself (below).
 
 ## Splitting
 
 1. Choose the `X_LIVE` folder of the SD card (or a copy of it), or a single session, and tick the
    sessions.
-2. Choose and name the channels. "Stereo with next" makes one stereo file of two channels. **Save as**
-   keeps the channel setup as a preset.
+2. Choose and name the channels. "Stereo with next" makes one stereo file of two channels.
+   **Save as** keeps the channel setup as a preset, and the last setup comes back when the app
+   starts.
 3. Choose the output folder and options, then press **Split**.
 
 Each session gets its own new folder, named by date, time and session name. Existing files are never
@@ -38,18 +57,52 @@ overwritten. Cancelling keeps the sessions that are finished and removes the unf
 - Channels with a peak below the silence threshold are left out. The summary lists them.
 - Markers become cue points in each WAV, and `markers.txt` with the times in seconds.
 
+**Names from scene...** fills the channel names from an X32 scene file (`.scn`, saved on the console
+or with X32-Edit). Each recorded channel gets the name of the console channel whose source is the
+input with its number, or else of the console channel with its number. That is only right if the
+card records local inputs 1 to 32 in order, which is the console's default routing; check the names,
+which you can still edit.
+
 **Rename** changes a session's name (at most 16 characters) in its `SE_LOG.BIN`. It is the only
 function that writes to the recordings, and it asks first.
 
-## Planned features
+## Merging
 
-Channel names from an X32 scene file, and:
+![The Merge tab](docs/images/merge.png)
 
-**Merge**
+1. **Add files...**: WAV files with any names, 16, 24 or 32-bit (also 32-bit float), mono or
+   stereo, at 44.1 or 48 kHz. Files added together are sorted by name. Channels follow the list
+   order, and a stereo file fills two channels; use **Up** and **Down** to change it.
+2. Optionally give the session a name (at most 16 characters) and markers: times in seconds,
+   separated by commas, spaces or new lines, typed in or loaded from a file such as the
+   `markers.txt` that splitting writes.
+3. Choose the `X_LIVE` folder of the SD card as the output, and press **Merge**.
 
-- Use WAVs with any file names: 16, 24 or 32-bit, mono or stereo
-- Pad short files with silence
-- Add a session name and markers
+The app converts what it must to the format the console records: 24-bit samples, 8, 16 or 32
+channels (unused ones are silent), all files padded with silence to the longest, and takes of at
+most 4 GB. The list says what will happen to each file. What can't be converted is refused with the
+reason: different sample rates, more than 32 channels, 8-bit audio, or files with more than two
+channels.
+
+The session is named by the time it was made, as the console names its recordings. It is built in a
+temporary folder, read back and checked, and only then gets its real name, so a card never holds a
+half-written session.
+
+## Limits
+
+- Windows only, and no command line.
+- No resampling: merged files must all be 44.1 kHz or all 48 kHz.
+- No dither when splitting to 16 or 8 bits.
+- A recording that continues on a second card can't be joined.
+- No playback and no REAPER marker export.
+- Files over 4 GB need a drive formatted as exFAT or NTFS, not FAT32. The X-Live card itself never
+  gets files over 4 GB.
+
+## Settings and logs
+
+Settings and presets are in `%APPDATA%\XLiveRust\config.json`. Logs are in
+`%LOCALAPPDATA%\XLiveRust\logs` (**Help > Open logs folder**); set `XLIVE_LOG=debug` for more
+detail.
 
 ## Building from source
 
@@ -61,27 +114,25 @@ cargo run                # debug build, also logs to the console
 cargo build --release    # target\release\xlive-rust.exe
 ```
 
-With [mise](https://mise.jdx.dev), `mise run ci` runs the same checks as CI.
+With [mise](https://mise.jdx.dev), `mise run ci` runs the same checks as CI. Pushing a tag such as
+`v0.1.0` that matches the version in `Cargo.toml` builds the exe and attaches it to a GitHub release
+(`.github/workflows/release.yml`).
 
-Two tests are skipped by default because they need console recordings. They only read them; the second
-one also needs a folder for its output in `XLIVE_TEST_OUTPUT`:
+Some tests are skipped by default because they need console recordings or the C tools' output. They
+only read those files; the split test also needs an empty folder for its output in
+`XLIVE_TEST_OUTPUT`:
 
 ```powershell
 $env:XLIVE_TEST_DATA = 'D:\path\to\X_LIVE'
 $env:XLIVE_TEST_OUTPUT = 'E:\path\to\empty-folder'
-cargo test --release -p xlive-core -- --ignored
+cargo test --release -p xlive-core console_recordings -- --ignored
 ```
-
-Settings and presets are in `%APPDATA%\XLiveRust\config.json`.
-
-Logs are in `%LOCALAPPDATA%\XLiveRust\logs` (**Help > Open logs folder**). Set `XLIVE_LOG=debug` for
-more detail.
 
 | Folder | Content |
 |---|---|
 | `crates/xlive-core` | Everything except the window |
 | `crates/xlive-app` | The window (Slint) and the `xlive-rust` program |
-| `docs` | The plan |
+| `docs` | The plan, the console checks, and the screenshots |
 
 ## Reference sources
 
@@ -97,9 +148,9 @@ git -C sources/X32-Behringer checkout 73870aa103bde6d7f5fe6898e837188b1107b3ea
 
 ## Licence and credits
 
-[GPL-3.0-or-later](LICENSE), like the C programs it is based on. Thanks to Patrick-Gilles Maillot for working
-out and publishing the X-Live format. The interface uses [Slint](https://slint.dev) under its GPLv3
-option.
+[GPL-3.0-or-later](LICENSE), like the C programs it is based on. Thanks to Patrick-Gilles Maillot for
+working out and publishing the X-Live format. The interface uses [Slint](https://slint.dev) under
+its GPLv3 option.
 
 Behringer, Midas, X32, M32 and X-Live are trademarks of their owner. This project is not affiliated
 with or endorsed by them.
