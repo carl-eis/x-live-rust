@@ -37,6 +37,7 @@ has the design, the X-Live file format, and what has and hasn't been checked; th
 | 7 | Playback on the Split tab | Built; in v0.2.0 |
 | 8 | Workflow: levels, solo, shortcuts, dither, REAPER projects | Built; in v0.3.0 |
 | 9 | Waveform seek bar and a waveform in each channel row | Built; in v0.4.0 |
+| 10 | New design: three steps, a dark theme with an amber accent | Built |
 
 ## Download
 
@@ -50,25 +51,34 @@ The exe isn't signed, so Windows SmartScreen may say "Windows protected your PC"
 
 ## Splitting
 
-1. Choose the `X_LIVE` folder of the SD card (or a copy of it), or a single session, and tick the
-   sessions.
-2. Choose and name the channels. **Stereo** makes one stereo file of the channel and the next one.
-   **Save as** keeps the channel setup as a preset, and the last setup comes back when the app
-   starts.
-3. Choose the output folder and options, then press **Split** (Ctrl+Enter).
+**Change folder** (Ctrl+O) at the top chooses the `X_LIVE` folder of the SD card (or a copy of it),
+or a single recording. Then the tab has three steps, side by side:
 
-The channel table shows a waveform and the peak level of each channel of one session: the one in
-the player, or else the first ticked one. The line under the table says which. Seeing which channel
-holds the kick, the talking or nothing makes naming them quicker. Each row's waveform is scaled to
-its own loudest moment (raised by at most 30 dB, so a channel with nothing on it stays a flat line);
-the level beside it gives the real level. When the table is too narrow, the rows hide their
-waveforms.
+1. **Pick recordings**: tick the recordings to split. They are grouped by day, with the time, length
+   and channel count of each; ones without a name on the console say **Untitled recording**.
+2. **Name your channels**: type a name for each channel, or click a **Quick name** (Vocal, Keys,
+   Kick, ...) to fill the highlighted channel and move on to the next. The pill between two
+   channels, such as **Link 3 + 4 as stereo**, makes one stereo file of them; it then says
+   **Stereo pair**, and a click splits them again. **Save as preset** keeps the channel setup, and
+   the last setup comes back when the app starts.
+3. **Export**: choose the folder to save to, the file quality (8, 16, 24 or 32-bit) and the options,
+   then press **Split** (Ctrl+Enter). **You'll get** says how many folders and files the split
+   makes.
 
-A quick scan reads a few short pieces of the session spread over its length, never the whole of a
+The channel table shows a waveform and the peak level of each channel of one recording: the one in
+the player, or else the first ticked one. The line under the step's title says which. Seeing which
+channel holds the kick, the talking or nothing makes naming them quicker. Each row's waveform is
+scaled to its own loudest moment (raised by at most 30 dB, so a channel with nothing on it stays a
+flat line); the level beside it gives the real level. When the table is too narrow, the rows hide
+their waveforms.
+
+A quick scan reads a few short pieces of the recording spread over its length, never the whole of a
 long one: from a disk it takes well under a second. The outline shows at once and then sharpens.
-Playing a session raises the levels to what was heard, so the real peak can be higher than shown;
-the line under the table says which. Channels below the silence threshold are marked **silent**: with "skip silent" on, the split
-leaves them out. Rows that none of the ticked sessions has are dimmed, and the split ignores them.
+Playing a recording raises the levels to what was heard, so the real peak can be higher than shown;
+the note under the table says so. With **Skip silent channels** on, channels below the threshold
+leave the table for a box that lists them, **N silent channels will be skipped**, and the split
+leaves them out; **Show them** brings them back into the table. Channels that none of the ticked
+recordings has are hidden, and the split ignores them.
 
 Each session gets its own new folder, named by date, time and session name. Existing files are never
 overwritten. Cancelling keeps the sessions that are finished and removes the unfinished one.
@@ -81,56 +91,60 @@ overwritten. Cancelling keeps the sessions that are finished and removes the unf
   named like the file, and the markers. Open it in REAPER to start mixing. It refers to the files
   by name, so the folder can be moved as a whole.
 
-**Names from scene...** fills the channel names from an X32 scene file (`.scn`, saved on the console
+**Names from scene file** fills the channel names from an X32 scene file (`.scn`, saved on the console
 or with X32-Edit). Each recorded channel gets the name of the console channel whose source is the
 input with its number, or else of the console channel with its number. That is only right if the
 card records local inputs 1 to 32 in order, which is the console's default routing; check the names,
 which you can still edit.
 
-**Rename** changes a session's name (at most 16 characters) in its `SE_LOG.BIN`. It is the only
-function that writes to the recordings, and it asks first.
+The pencil next to a recording renames it (at most 16 characters) in its `SE_LOG.BIN`. It is the
+only function that writes to the recordings, and it asks first.
 
 ## Listening
 
-**Play** next to a session loads it into the player bar under the lists and starts playing it
-through the default Windows sound output. The bar has **Play**/**Pause**, **Stop**, **-10 s** and
-**+10 s**, **Close**, a volume slider, and a seek bar that is a waveform of the whole session:
+The round play button next to a recording loads it into the player bar at the bottom of the window
+and starts playing it through the default Windows sound output; on the recording that is loaded it
+pauses and plays. The bar has play and pause, back and forward 10 s, the recording's name and date,
+**Listen to**, a volume slider, a close button, and a seek bar that is a waveform of the whole
+recording:
 
-- It shows all channels together, whatever is soloed, with the part already played in blue and the
-  session's markers as amber lines.
+- It shows all channels together, whatever is soloed, with the part already played in amber and the
+  recording's markers as blue lines.
 - Click anywhere to jump there, or drag: the audio follows when you let go. A click near a marker
   lands exactly on it.
 - Hovering shows the time under the pointer.
 - After a click (or Tab), **Left** and **Right** move 5 s, and **Home** and **End** go to the start
   and the end.
 
-While a session plays, the waveforms in the channel rows show the played part too, and a click on
+While a recording plays, the waveforms in the channel rows show the played part too, and a click on
 one also jumps there, without changing the solo.
 
-While a session is loaded, each channel row has a solo button, **S**: it plays only that channel
-(or pair), and clicking it again goes back to the ticked channels. **Up** and **Down** move the solo
-to the next channel, so you can click down the table and name the channels as you hear them.
-**Listen** offers the same choice as a list: the channels ticked in the channel table (the default),
+While a recording is loaded, each channel row has a solo button (headphones): it plays only that
+channel (or pair), and clicking it again goes back to the ticked channels. **Up** and **Down** move
+the solo to the next channel, so you can click down the table and name the channels as you hear
+them. **Listen to** offers the same choice as a list: the channels ticked in the channel table (the default),
 or a single channel or stereo pair. Single channels play in the middle and stereo pairs left and
 right; ticking channels or changing the pairs is heard at once. Playback only reads the recording.
 
-Until a session is loaded, the player bar is one line, so the lists get the room.
+Until a recording is loaded, the player bar is one line, so the steps get the room.
 
 ## Merging
 
 ![The Merge tab](docs/images/merge.png)
 
-1. **Add files...** (Ctrl+O): WAV files with any names, 16, 24 or 32-bit (also 32-bit float), mono or
-   stereo, at 44.1 or 48 kHz. Files added together are sorted by name. Channels follow the list
-   order, and a stereo file fills two channels; use **Up** and **Down** to change it.
-2. Optionally give the session a name (at most 16 characters) and markers: times in seconds,
-   separated by commas, spaces or new lines, typed in or loaded from a file such as the
-   `markers.txt` that splitting writes.
-3. Choose the `X_LIVE` folder of the SD card as the output, and press **Merge** (Ctrl+Enter).
+1. **Add WAV files** (**Add files**, Ctrl+O): WAV files with any names, 16, 24 or 32-bit (also
+   32-bit float), mono or stereo, at 44.1 or 48 kHz. Files added together are sorted by name.
+   Channels follow the list order, and a stereo file fills two channels. Drag a file by its handle,
+   or use its arrows, to move it; the cross removes it.
+2. **Session details**, both optional: the name on the console (at most 16 characters), and markers:
+   times in seconds, separated by commas, spaces or new lines, typed in or loaded from a file such
+   as the `markers.txt` that splitting writes.
+3. **Save to the SD card**: choose the `X_LIVE` folder of the card, and press **Merge** (Ctrl+Enter).
 
 The app converts what it must to the format the console records: 24-bit samples, 8, 16 or 32
 channels (unused ones are silent), all files padded with silence to the longest, and takes of at
-most 4 GB. The list says what will happen to each file. What can't be converted is refused with the
+most 4 GB. The list says what will happen to each file, and the line under it what the session will
+be. What can't be converted is refused with the
 reason: different sample rates, more than 32 channels, 8-bit audio, or files with more than two
 channels.
 
@@ -151,7 +165,7 @@ half-written session.
 | Esc | Close a dialog |
 
 Keys go to a text field first while you type in it, so Space, Up and Down only work outside text
-fields. **Help > About** lists them too.
+fields. The **Keyboard shortcuts** button lists them too.
 
 ## Limits
 
@@ -168,7 +182,7 @@ fields. **Help > About** lists them too.
 ## Settings and logs
 
 Settings and presets are in `%APPDATA%\XLiveRust\config.json`. Logs are in
-`%LOCALAPPDATA%\XLiveRust\logs` (**Help > Open logs folder**); set `XLIVE_LOG=debug` for more
+`%LOCALAPPDATA%\XLiveRust\logs` (**Help**, then **Open logs folder**); set `XLIVE_LOG=debug` for more
 detail.
 
 ## Building from source
