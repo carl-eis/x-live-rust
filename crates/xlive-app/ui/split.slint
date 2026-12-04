@@ -88,6 +88,8 @@ export global SplitState {
     // The waveform of each channel of that session, by channel number from 0, drawn by Rust at
     // the rows' size as masks to colour.
     in property <[image]> waves;
+    // The open recording's waveforms aren't drawn yet.
+    in property <bool> waves-loading;
     in property <string> error;
 
     callback browse-source();
@@ -494,9 +496,14 @@ component RowWave inherits Rectangle {
     // The recording is in the player.
     in property <bool> playable;
 
+    // A fixed size to start from, not the image's: the images are drawn at the size the layout
+    // gives, so taking theirs would move the layout each time they are drawn.
+    min-width: 0px;
+    preferred-width: 120px;
     height: 28px;
     accessible-role: image;
     accessible-label: "Waveform of channel " + root.number;
+    accessible-description: SplitState.waves-loading ? "Loading" : "";
 
     // Every row's waveform has the same size; Rust ignores the repeats.
     changed width => {
@@ -514,6 +521,22 @@ component RowWave inherits Rectangle {
         height: root.height;
         mask: root.wave;
         active: root.playable;
+    }
+
+    // Until the waveform is drawn: a faint line with a short amber stretch sweeping along it.
+    if SplitState.waves-loading: Rectangle {
+        property <float> phase: mod(animation-tick() / 1ms, 1400) / 1400;
+        y: (root.height - self.height) / 2;
+        height: 2px;
+        border-radius: 1px;
+        clip: true;
+        background: Theme.line-strong;
+        Rectangle {
+            x: (parent.width + self.width) * parent.phase - self.width;
+            width: parent.width * 0.3;
+            border-radius: 1px;
+            background: @linear-gradient(90deg, Theme.accent.transparentize(1) 0%, Theme.accent 50%, Theme.accent.transparentize(1) 100%);
+        }
     }
 
     if !root.playable: TouchArea {
