@@ -23,7 +23,7 @@ use xlive_core::session::Session;
 
 use super::app::{App, on_ui_thread};
 use super::generated::{MainWindow, PlayerState};
-use super::message;
+use super::{levels, message};
 
 /// How far the reader keeps ahead of the sound card: enough for a slow card, short enough that a
 /// change of channels is heard soon.
@@ -73,6 +73,8 @@ struct Shared {
     volume: AtomicU32,
     /// Set when the reader or the sound card failed.
     error: Mutex<Option<String>>,
+    /// The peak of each channel in what the reader has read.
+    peaks: Mutex<Vec<u32>>,
 }
 
 #[derive(Default)]
@@ -214,6 +216,8 @@ pub(crate) fn connect(app: &Rc<App>, ui: &MainWindow) {
     });
     on!(on_volume_changed, |app| set_volume(&app));
     on!(on_listen_changed, |app| update_mix(&app));
+    on!(on_solo_channel, |app, number| solo(&app, number));
+    on!(on_move_solo, |app, step| move_solo(&app, step));
     on!(on_close, |app| close(&app));
     set_volume(app);
 }
@@ -264,6 +268,7 @@ fn skip(app: &App, seconds: f32) {
 pub(crate) fn close(app: &App) {
     // Dropped outside the borrow: dropping waits for the reader.
     let playing = app.player.playing.borrow_mut().take();
+    let closed = playing.is_some();
     drop(playing);
     // A session still opening isn't wanted any more.
     app.player.load.set(app.player.load.get() + 1);
@@ -271,6 +276,9 @@ pub(crate) fn close(app: &App) {
     app.player.sources.borrow_mut().clear();
     if let Some(ui) = app.ui() {
         show_closed(&ui.global::<PlayerState>());
+    }
+    if closed {
+        levels::refresh(app);
     }
 }
 
@@ -281,6 +289,8 @@ fn show_closed(state: &PlayerState<'_>) {
     state.set_position(0.0);
     state.set_length(0.0);
     state.set_session_index(-1);
+    state.set_channels(0);
+    state.set_solo(0);
     state.set_listen(ModelRc::new(VecModel::from(vec![SharedString::from(
         ALL_TICKED,
     )])));
@@ -340,6 +350,7 @@ fn start(app: &Rc<App>, session: &Session, title: &str) -> Result<(), String> {
         position: AtomicU64::new(0),
         volume: AtomicU32::new(0),
         error: Mutex::default(),
+        peaks: Mutex::default(),
     });
     let stream = match format {
         cpal::SampleFormat::F32 => build::<f32>(&device, &config, &shared),
@@ -392,7 +403,10 @@ fn start(app: &Rc<App>, session: &Session, title: &str) -> Result<(), String> {
     state.set_title(title.into());
     state.set_length(log.frames as f32 / log.sample_rate as f32);
     state.set_position(0.0);
+    state.set_channels(i32::from(log.channels));
     show_session_index(app);
+    show_solo(app);
+    levels::refresh(app);
 
     let me = Rc::downgrade(app);
     app.player
@@ -413,9 +427,17 @@ fn start(app: &Rc<App>, session: &Session, title: &str) -> Result<(), String> {
 fn refresh(app: &App) {
     let Some(ui) = app.ui() else { return };
     let state = ui.global::<PlayerState>();
+    let heard;
     let error = {
         let playing = app.player.playing.borrow();
         let Some(playing) = &*playing else { return };
+        let peaks = playing
+            .shared
+            .peaks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        heard = (playing.folder.clone(), peaks.clone());
+        drop(peaks);
         let error = playing
             .shared
             .error
@@ -435,11 +457,18 @@ fn refresh(app: &App) {
         }
         error
     };
+    levels::raise(app, &heard.0, &heard.1);
     if let Some(error) = error {
         tracing::warn!(%error, "playback stopped");
         close(app);
         message::inform(app, "Play", &error);
     }
+}
+
+/// The folder of the loaded session.
+pub(crate) fn loaded_folder(app: &App) -> Option<PathBuf> {
+    let playing = app.player.playing.borrow();
+    playing.as_ref().map(|playing| playing.folder.clone())
 }
 
 /// Marks the loaded session's row in the session list. Called again when the list changes.
@@ -513,6 +542,56 @@ fn update_mix(app: &App) {
     playing.send(Command::Mix(mix));
     // Drops what was mixed the old way, so the change is heard at once.
     playing.seek(playing.position());
+    show_solo(app);
+}
+
+/// Marks the solo button of the source chosen in "Listen".
+fn show_solo(app: &App) {
+    let Some(ui) = app.ui() else { return };
+    let first = chosen_source(app).map_or(0, |source| source.channels[0] + 1);
+    ui.global::<PlayerState>().set_solo(first as i32);
+}
+
+/// Solos the source that starts at channel `number` (from 1), or goes back to the ticked channels
+/// if it is soloed already.
+fn solo(app: &App, number: i32) {
+    let Some(ui) = app.ui() else { return };
+    let Some(channel) = usize::try_from(number - 1).ok() else {
+        return;
+    };
+    let index = {
+        let sources = app.player.sources.borrow();
+        sources.iter().position(|s| s.channels[0] == channel)
+    };
+    let Some(index) = index else { return };
+    let state = ui.global::<PlayerState>();
+    let entry = index as i32 + 1;
+    state.set_listen_index(if state.get_listen_index() == entry {
+        0
+    } else {
+        entry
+    });
+    update_mix(app);
+    show_solo(app);
+}
+
+/// Moves the solo to the next source (`step` 1) or the one before (-1). Without a solo, starts at
+/// the first or the last.
+fn move_solo(app: &App, step: i32) {
+    let Some(ui) = app.ui() else { return };
+    let count = app.player.sources.borrow().len() as i32;
+    if count == 0 {
+        return;
+    }
+    let state = ui.global::<PlayerState>();
+    let entry = match state.get_listen_index() {
+        0 if step > 0 => 1,
+        0 => count,
+        current => (current + step).clamp(1, count),
+    };
+    state.set_listen_index(entry);
+    update_mix(app);
+    show_solo(app);
 }
 
 // ----- The reader thread -----
@@ -560,6 +639,11 @@ fn read_ahead(
                 return;
             }
         };
+        {
+            let mut peaks = shared.peaks.lock().unwrap_or_else(|e| e.into_inner());
+            peaks.clear();
+            peaks.extend_from_slice(renderer.peaks());
+        }
         let mut queue = shared.queue();
         if queue.generation != generation {
             continue;

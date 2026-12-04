@@ -21,6 +21,10 @@ export global PlayerState {
     // "Ticked channels", then each channel or pair.
     in property <[string]> listen;
     in-out property <int> listen-index;
+    // The loaded session's channel count.
+    in property <int> channels;
+    // The first channel (from 1) of the source chosen in "Listen", or 0 for the ticked channels.
+    in property <int> solo;
 
     callback play-session(int);
     callback play-pause();
@@ -31,6 +35,10 @@ export global PlayerState {
     callback seek(float);
     callback volume-changed();
     callback listen-changed();
+    // The solo button of the channel with this number (from 1) was clicked.
+    callback solo-channel(int);
+    // Moves the solo up (-1) or down (1) the channels.
+    callback move-solo(int);
     callback close();
 
     // `m:ss`, or `h:mm:ss` from an hour.
@@ -53,121 +61,129 @@ export component PlayerBar inherits Rectangle {
     border-radius: 4px;
 
     VerticalLayout {
-        padding: 8px;
-        spacing: 6px;
-        HorizontalLayout {
-            spacing: 8px;
+        // Until a session is loaded the bar is one line, so the lists above get the room.
+        if !PlayerState.loaded: HorizontalLayout {
+            padding: 8px;
             Label {
-                horizontal-stretch: 1;
                 text: PlayerState.title != "" ? PlayerState.title : "Press Play next to a session to listen to it.";
-                font-weight: PlayerState.loaded ? 600 : 400;
                 opacity: PlayerState.title != "" ? 1 : 0.7;
                 overflow: elide;
             }
-
-            Label {
-                text: "Listen";
-            }
-
-            ComboBox {
-                width: 190px;
-                accessible-label: "Channels to listen to";
-                enabled: PlayerState.loaded;
-                model: PlayerState.listen;
-                current-index <=> PlayerState.listen-index;
-                selected => {
-                    PlayerState.listen-changed();
-                }
-            }
-
-            Label {
-                text: "Volume";
-            }
-
-            Slider {
-                width: 100px;
-                accessible-label: "Volume";
-                minimum: 0;
-                maximum: 100;
-                step: 5;
-                value <=> PlayerState.volume;
-                changed => {
-                    PlayerState.volume-changed();
-                }
-            }
         }
 
-        HorizontalLayout {
-            spacing: 8px;
-            Button {
-                text: PlayerState.playing ? "Pause" : "Play";
-                width: 70px;
-                enabled: PlayerState.loaded;
-                clicked => {
-                    PlayerState.play-pause();
+        if PlayerState.loaded: VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                Label {
+                    horizontal-stretch: 1;
+                    text: PlayerState.title;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+
+                Label {
+                    text: "Listen";
+                }
+
+                ComboBox {
+                    width: 190px;
+                    accessible-label: "Channels to listen to";
+                    model: PlayerState.listen;
+                    current-index <=> PlayerState.listen-index;
+                    selected => {
+                        PlayerState.listen-changed();
+                    }
+                }
+
+                Label {
+                    text: "Volume";
+                }
+
+                Slider {
+                    width: 100px;
+                    accessible-label: "Volume";
+                    minimum: 0;
+                    maximum: 100;
+                    step: 5;
+                    value <=> PlayerState.volume;
+                    changed => {
+                        PlayerState.volume-changed();
+                    }
                 }
             }
 
-            Button {
-                text: "Stop";
-                enabled: PlayerState.loaded;
-                clicked => {
-                    PlayerState.stop();
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: PlayerState.playing ? "Pause" : "Play";
+                    width: 70px;
+                    clicked => {
+                        PlayerState.play-pause();
+                    }
+                    Tooltip {
+                        text: @markdown("Space");
+                    }
                 }
-            }
 
-            Button {
-                text: "-10 s";
-                accessible-label: "Back 10 seconds";
-                enabled: PlayerState.loaded;
-                clicked => {
-                    PlayerState.skip(-10);
+                Button {
+                    text: "Stop";
+                    clicked => {
+                        PlayerState.stop();
+                    }
                 }
-            }
 
-            Button {
-                text: "+10 s";
-                accessible-label: "Forward 10 seconds";
-                enabled: PlayerState.loaded;
-                clicked => {
-                    PlayerState.skip(10);
+                Button {
+                    text: "-10 s";
+                    accessible-label: "Back 10 seconds";
+                    clicked => {
+                        PlayerState.skip(-10);
+                    }
                 }
-            }
 
-            Label {
-                min-width: 56px;
-                horizontal-alignment: right;
-                text: PlayerState.time(PlayerState.position);
-            }
-
-            Slider {
-                horizontal-stretch: 1;
-                accessible-label: "Position";
-                enabled: PlayerState.loaded && PlayerState.length > 0;
-                minimum: 0;
-                maximum: max(PlayerState.length, 1);
-                step: 5;
-                value <=> PlayerState.position;
-                changed => {
-                    PlayerState.dragging = true;
+                Button {
+                    text: "+10 s";
+                    accessible-label: "Forward 10 seconds";
+                    clicked => {
+                        PlayerState.skip(10);
+                    }
                 }
-                released(value) => {
-                    PlayerState.dragging = false;
-                    PlayerState.seek(value);
+
+                Label {
+                    min-width: 56px;
+                    horizontal-alignment: right;
+                    text: PlayerState.time(PlayerState.position);
                 }
-            }
 
-            Label {
-                min-width: 56px;
-                text: PlayerState.time(PlayerState.length);
-            }
+                Slider {
+                    horizontal-stretch: 1;
+                    accessible-label: "Position";
+                    enabled: PlayerState.length > 0;
+                    minimum: 0;
+                    maximum: max(PlayerState.length, 1);
+                    step: 5;
+                    value <=> PlayerState.position;
+                    changed => {
+                        PlayerState.dragging = true;
+                    }
+                    released(value) => {
+                        PlayerState.dragging = false;
+                        PlayerState.seek(value);
+                    }
+                }
 
-            Button {
-                text: "Close";
-                accessible-label: "Close the player";
-                enabled: PlayerState.loaded;
-                clicked => {
-                    PlayerState.close();
+                Label {
+                    min-width: 56px;
+                    text: PlayerState.time(PlayerState.length);
+                }
+
+                Button {
+                    text: "Close";
+                    accessible-label: "Close the player";
+                    clicked => {
+                        PlayerState.close();
+                    }
                 }
             }
         }

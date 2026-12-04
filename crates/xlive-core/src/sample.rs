@@ -41,8 +41,75 @@ impl SampleFormat {
 
 /// Appends X-Live samples to `out` in `format`. Reducing the bit depth rounds and saturates.
 pub fn encode(samples: &[i32], format: SampleFormat, out: &mut Vec<u8>) {
-    out.reserve(samples.len() * format.bytes());
-    let samples = samples.iter().copied();
+    encode_iter(samples.iter().copied(), samples.len(), format, out);
+}
+
+/// Like [`encode`], but adds TPDF dither when reducing to 16 or 8 bits, so that quiet passages
+/// turn into a little noise instead of distortion. Formats of 24 bits or more lose nothing, so
+/// they get no dither.
+pub fn encode_dithered(
+    samples: &[i32],
+    format: SampleFormat,
+    dither: &mut Dither,
+    out: &mut Vec<u8>,
+) {
+    let bits = match format {
+        SampleFormat::U8 => 8,
+        SampleFormat::I16 => 16,
+        _ => return encode(samples, format, out),
+    };
+    let step = 1i64 << (32 - bits);
+    let noisy = samples.iter().map(|&sample| {
+        let value = i64::from(sample) + dither.triangular(step);
+        value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    });
+    encode_iter(noisy, samples.len(), format, out);
+}
+
+/// The noise source for [`encode_dithered`]. Each output file has its own, so that the files don't
+/// share their noise.
+#[derive(Debug, Clone)]
+pub struct Dither {
+    state: u64,
+}
+
+impl Dither {
+    /// The same seed gives the same noise.
+    pub fn new(seed: u64) -> Self {
+        // xorshift must not start at zero.
+        Self {
+            state: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+        }
+    }
+
+    /// xorshift64*: fast, and good enough for noise.
+    fn next(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.state = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// Triangular noise between `-step` and `step` (exclusive): the difference of two uniform
+    /// values. `step` is a power of two of at most 2^24.
+    fn triangular(&mut self, step: i64) -> i64 {
+        let bits = self.next();
+        let mask = step - 1;
+        let a = (bits >> 40) as i64 & mask;
+        let b = (bits >> 8) as i64 & mask;
+        a - b
+    }
+}
+
+fn encode_iter(
+    samples: impl Iterator<Item = i32>,
+    count: usize,
+    format: SampleFormat,
+    out: &mut Vec<u8>,
+) {
+    out.reserve(count * format.bytes());
     match format {
         SampleFormat::U8 => out.extend(samples.map(|s| (reduce(s, 8) + 128) as u8)),
         SampleFormat::I16 => {
@@ -109,6 +176,12 @@ pub fn decode(bytes: &[u8], format: SampleFormat, out: &mut Vec<i32>) -> u64 {
 
 /// 2^23: full scale for 24 bits.
 const FLOAT_SCALE: f32 = 8_388_608.0;
+
+/// A peak (the highest absolute X-Live sample value) relative to full scale. Negative infinity
+/// for digital silence.
+pub fn peak_dbfs(peak: u32) -> f64 {
+    20.0 * (f64::from(peak) / 2_147_483_648.0).log10()
+}
 
 /// The top `bits` bits of `sample` (fewer than 32), rounded and saturated.
 fn reduce(sample: i32, bits: u32) -> i32 {
@@ -191,6 +264,62 @@ mod tests {
             assert_eq!(decode(&bytes, format, &mut back), 0);
             assert_eq!(back, samples, "{format:?}");
         }
+    }
+
+    #[test]
+    fn dither_is_small_triangular_noise() {
+        let mut dither = Dither::new(7);
+        // Halfway between two 16-bit steps: without dither always rounded up.
+        let samples = vec![0x0001_8000; 100_000];
+        let mut bytes = Vec::new();
+        encode_dithered(&samples, SampleFormat::I16, &mut dither, &mut bytes);
+        let values: Vec<i16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| i16::from_le_bytes(b))
+            .collect();
+        assert!(
+            values.iter().all(|v| (0..=3).contains(v)),
+            "at most 1.5 steps away"
+        );
+        // The average stays where the signal is: 1.5 steps.
+        let mean = values.iter().map(|&v| f64::from(v)).sum::<f64>() / values.len() as f64;
+        assert!((mean - 1.5).abs() < 0.02, "{mean}");
+        assert!(values.contains(&1) && values.contains(&2));
+
+        // Full scale saturates instead of wrapping.
+        bytes.clear();
+        encode_dithered(&[MAX; 1000], SampleFormat::U8, &mut dither, &mut bytes);
+        assert!(bytes.iter().all(|&b| b >= 254));
+
+        // 24 bits and more are lossless, so they get none.
+        let (mut plain, mut dithered) = (Vec::new(), Vec::new());
+        encode(&samples, SampleFormat::I24, &mut plain);
+        encode_dithered(&samples, SampleFormat::I24, &mut dither, &mut dithered);
+        assert_eq!(plain, dithered);
+    }
+
+    #[test]
+    fn the_same_seed_gives_the_same_noise() {
+        let encoded = |seed| {
+            let mut bytes = Vec::new();
+            encode_dithered(
+                &[0; 64],
+                SampleFormat::I16,
+                &mut Dither::new(seed),
+                &mut bytes,
+            );
+            bytes
+        };
+        assert_eq!(encoded(1), encoded(1));
+        assert_ne!(encoded(1), encoded(2));
+    }
+
+    #[test]
+    fn peaks_in_dbfs() {
+        assert_eq!(peak_dbfs(0), f64::NEG_INFINITY);
+        assert!((peak_dbfs(1 << 30) - -6.0206).abs() < 1e-3);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! session is complete. A session that fails or is cancelled leaves nothing behind.
 
 mod plan;
+mod reaper;
 mod report;
 
 use std::fs::{self, File};
@@ -19,7 +20,7 @@ pub use report::{SessionOutput, SessionReport, Skipped, SplitReport};
 use crate::job::{CancelFlag, Progress};
 use crate::markers;
 use crate::names::{numbered, safe_name};
-use crate::sample::{self, SampleFormat};
+use crate::sample::{self, Dither, SampleFormat, peak_dbfs};
 use crate::session::{SeLog, Session, SessionError};
 use crate::wav::{WavSpec, WavWriter, WriteError};
 
@@ -46,6 +47,10 @@ pub struct SplitSettings {
     pub silence_dbfs: Option<f64>,
     /// Write cue points and `markers.txt`.
     pub markers: bool,
+    /// Add TPDF dither when writing 16 or 8 bits.
+    pub dither: bool,
+    /// Write a REAPER project with one track per file.
+    pub reaper: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -322,6 +327,8 @@ struct OutputFile<'a> {
     written: u64,
     /// The highest absolute sample value.
     peak: u32,
+    /// `None` if the settings say no dither.
+    dither: Option<Dither>,
 }
 
 impl OutputFile<'_> {
@@ -359,7 +366,7 @@ fn split_session(
     let mut unfinished = Unfinished::create(&settings.output, &folder_name)?;
     // Declared after `unfinished`, so on an error the files are closed before they are deleted.
     let mut outputs = Vec::with_capacity(plan.outputs.len());
-    for output in &plan.outputs {
+    for (number, output) in (1..).zip(&plan.outputs) {
         let part = unfinished.add(&format!("{}.wav.part", output.name));
         let spec = WavSpec {
             channels: output.channels.len() as u16,
@@ -377,6 +384,7 @@ fn split_session(
             writer,
             written: 0,
             peak: 0,
+            dither: settings.dither.then(|| Dither::new(number)),
         });
     }
 
@@ -399,7 +407,7 @@ fn split_session(
 
     let mut finished = Vec::new();
     for file in outputs {
-        let peak_dbfs = dbfs(file.peak);
+        let peak_dbfs = peak_dbfs(file.peak);
         if settings.silence_dbfs.is_some_and(|limit| peak_dbfs < limit) {
             drop(file.writer);
             fs::remove_file(&file.part).map_err(|e| write_error(&file.part, 0, e.into()))?;
@@ -412,7 +420,7 @@ fn split_session(
         file.writer
             .finish(&cues)
             .map_err(|e| write_error(&file.part, file.written, e))?;
-        finished.push((file.part, format!("{}.wav", file.output.name)));
+        finished.push((file.part, file.output));
     }
     tracker.check_cancelled()?;
     if finished.is_empty() {
@@ -425,7 +433,24 @@ fn split_session(
             .map_err(|e| write_error(&path, 0, e.into()))?;
         result.markers = true;
     }
-    for (part, name) in finished {
+    if settings.reaper {
+        let tracks: Vec<_> = finished
+            .iter()
+            .map(|(_, output)| reaper::Track {
+                name: &output.name,
+                file: format!("{}.wav", output.name),
+            })
+            .collect();
+        // The folder may have got a number, such as `(2)`.
+        let folder = unfinished.folder.file_name().unwrap_or_default();
+        let name = format!("{}.{}", folder.to_string_lossy(), reaper::EXTENSION);
+        let path = unfinished.add(&name);
+        let text = reaper::project(&tracks, log.sample_rate, log.frames, &cues);
+        fs::write(&path, text).map_err(|e| write_error(&path, 0, e.into()))?;
+        result.reaper = Some(name);
+    }
+    for (part, output) in finished {
+        let name = format!("{}.wav", output.name);
         let path = unfinished.add(&name);
         fs::rename(&part, &path).map_err(|e| write_error(&path, 0, e.into()))?;
         result.files.push(name);
@@ -477,18 +502,16 @@ fn copy_audio(
                 let peak = picked.iter().map(|s| s.unsigned_abs()).max();
                 output.peak = output.peak.max(peak.unwrap_or(0));
                 encoded.clear();
-                sample::encode(&picked, format, &mut encoded);
+                match &mut output.dither {
+                    Some(dither) => sample::encode_dithered(&picked, format, dither, &mut encoded),
+                    None => sample::encode(&picked, format, &mut encoded),
+                }
                 output.write(&encoded)?;
             }
             tracker.advance(size, &current);
         }
     }
     Ok(())
-}
-
-/// Peak level relative to full scale.
-fn dbfs(peak: u32) -> f64 {
-    20.0 * (f64::from(peak) / 2_147_483_648.0).log10()
 }
 
 fn warnings(plan: &Plan, log: &SeLog) -> Vec<String> {

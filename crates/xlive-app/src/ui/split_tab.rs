@@ -16,6 +16,7 @@ use xlive_core::split::{self, ChannelSetup, MAX_CHANNELS, SplitError, SplitRepor
 
 use super::app::{App, on_ui_thread};
 use super::generated::{ChannelRow, MainWindow, PlayerState, SessionRow, SplitState};
+use super::levels::{self, LevelsState};
 use super::{files, message, player};
 
 const BIT_DEPTHS: [u16; 4] = [8, 16, 24, 32];
@@ -27,9 +28,12 @@ pub(crate) struct SplitTab {
     sessions: Rc<VecModel<SessionRow>>,
     /// The folder of each row in `sessions`.
     folders: RefCell<Vec<PathBuf>>,
-    channels: Rc<VecModel<ChannelRow>>,
+    /// The channel count of each row in `sessions`, or 0 if it is damaged.
+    channel_counts: RefCell<Vec<u16>>,
+    pub(super) channels: Rc<VecModel<ChannelRow>>,
     /// Counts scans, so that the result of an outdated one is ignored.
     scan: Cell<u64>,
+    pub(super) levels: RefCell<LevelsState>,
 }
 
 impl SplitTab {
@@ -53,6 +57,11 @@ impl SplitTab {
                 name: channel.name.as_str().into(),
                 stereo: channel.stereo,
                 right_side,
+                // Filled in by `levels::show`.
+                recorded: true,
+                level: -1.0,
+                level_text: SharedString::new(),
+                silent: false,
             })
             .collect::<Vec<_>>(),
         );
@@ -73,6 +82,35 @@ impl SplitTab {
     /// The row of the session in `folder`, if it is listed.
     pub(super) fn row_of(&self, folder: &Path) -> Option<usize> {
         self.folders.borrow().iter().position(|f| f == folder)
+    }
+
+    /// The first ticked session that can be split.
+    pub(super) fn first_selected(&self) -> Option<PathBuf> {
+        let folders = self.folders.borrow();
+        let rows = self.sessions.iter().zip(&*folders);
+        rows.filter(|(row, _)| row.selected && row.usable)
+            .map(|(_, folder)| folder.clone())
+            .next()
+    }
+
+    /// The most channels a ticked session has, or 0 if none is ticked.
+    pub(super) fn max_selected_channels(&self) -> usize {
+        let counts = self.channel_counts.borrow();
+        let rows = self.sessions.iter().zip(&*counts);
+        rows.filter(|(row, _)| row.selected && row.usable)
+            .map(|(_, &count)| usize::from(count))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The session's date, time and name as the list shows them.
+    pub(super) fn title_of(&self, folder: &Path) -> String {
+        let row = self.row_of(folder).and_then(|i| self.sessions.row_data(i));
+        match row {
+            Some(row) if row.name.is_empty() => row.title.into(),
+            Some(row) => format!("{} {}", row.title, row.name),
+            None => folder.display().to_string(),
+        }
     }
 
     fn selected_folders(&self) -> Vec<PathBuf> {
@@ -107,18 +145,22 @@ pub(crate) fn connect(app: &Rc<App>, ui: &MainWindow) {
     on!(on_browse_source, |app| browse(&app, Folder::Source));
     on!(on_browse_output, |app| browse(&app, Folder::Output));
     on!(on_scan, |app| scan(&app));
-    on!(on_sessions_changed, |app| count_selected(&app));
+    on!(on_sessions_changed, |app| {
+        count_selected(&app);
+        levels::refresh(&app);
+    });
     on!(on_select_sessions, |app, selected| {
         for (index, mut row) in app.split.sessions.iter().enumerate() {
             row.selected = selected && row.usable;
             app.split.sessions.set_row_data(index, row);
         }
         count_selected(&app);
+        levels::refresh(&app);
     });
     on!(on_rename, |app, index| ask_new_name(&app, index));
     on!(on_channels_changed, |app| {
         app.split.update_right_sides();
-        player::channels_changed(&app);
+        channels_changed(&app);
     });
     on!(on_select_channels, |app, extract| {
         let mut channels = app.split.channel_setup();
@@ -126,8 +168,9 @@ pub(crate) fn connect(app: &Rc<App>, ui: &MainWindow) {
             channel.extract = extract;
         }
         app.split.show_channels(&channels);
-        player::channels_changed(&app);
+        channels_changed(&app);
     });
+    on!(on_silence_changed, |app| levels::show(&app));
     on!(on_preset_chosen, |app| apply_preset(&app));
     on!(on_save_preset, |app| ask_preset_name(&app));
     on!(on_delete_preset, |app| delete_preset(&app));
@@ -151,6 +194,12 @@ pub(crate) fn connect(app: &Rc<App>, ui: &MainWindow) {
     scan(app);
 }
 
+/// The channel table changed: the player and the levels follow it.
+fn channels_changed(app: &App) {
+    player::channels_changed(app);
+    levels::show(app);
+}
+
 // ----- Settings and presets -----
 
 fn restore(app: &App, state: &SplitState<'_>) {
@@ -164,6 +213,8 @@ fn restore(app: &App, state: &SplitState<'_>) {
     state.set_skip_silent(split.skip_silent);
     state.set_silence(split.silence_dbfs.to_string().into());
     state.set_markers(split.markers);
+    state.set_dither(split.dither);
+    state.set_reaper(split.reaper);
     app.split.show_channels(&split.channels);
     let preset = split.preset.clone();
     drop(config);
@@ -187,13 +238,15 @@ pub(crate) fn remember(app: &App, ui: &MainWindow) {
         // An invalid entry is not worth keeping.
         silence_dbfs: parse_dbfs(&state.get_silence()).unwrap_or(config.split.silence_dbfs),
         markers: state.get_markers(),
+        dither: state.get_dither(),
+        reaper: state.get_reaper(),
         channels: app.split.channel_setup(),
         preset,
     };
 }
 
 /// A level at or below full scale. A decimal comma is fine too.
-fn parse_dbfs(text: &str) -> Option<f64> {
+pub(super) fn parse_dbfs(text: &str) -> Option<f64> {
     let value: f64 = text.trim().replace(',', ".").parse().ok()?;
     (value.is_finite() && value <= 0.0).then_some(value)
 }
@@ -233,7 +286,7 @@ fn apply_preset(app: &App) {
         .map(|p| p.channels.clone());
     if let Some(channels) = channels {
         app.split.show_channels(&channels);
-        player::channels_changed(app);
+        channels_changed(app);
     }
 }
 
@@ -353,12 +406,17 @@ fn show_sessions(app: &App, found: &[FoundSession], empty_text: &str) {
     let rows: Vec<_> = found.iter().map(session_row).collect();
     app.split.sessions.set_vec(rows);
     *app.split.folders.borrow_mut() = found.iter().map(|f| f.folder.clone()).collect();
+    *app.split.channel_counts.borrow_mut() = found
+        .iter()
+        .map(|f| f.session.as_ref().map_or(0, |s| s.log.channels))
+        .collect();
     if let Some(ui) = app.ui() {
         ui.global::<SplitState>()
             .set_sessions_text(empty_text.into());
     }
     count_selected(app);
     player::show_session_index(app);
+    levels::refresh(app);
 }
 
 fn session_row(found: &FoundSession) -> SessionRow {
@@ -531,6 +589,8 @@ fn settings(app: &App, state: &SplitState<'_>) -> Result<SplitSettings, String> 
         number_names: state.get_number_names(),
         silence_dbfs,
         markers: state.get_markers(),
+        dither: state.get_dither(),
+        reaper: state.get_reaper(),
     })
 }
 
@@ -604,7 +664,7 @@ fn apply_scene(app: &App, scene: &Scene, path: &Path) {
         }
     }
     app.split.show_channels(&channels);
-    player::channels_changed(app);
+    channels_changed(app);
     tracing::info!(file = %path.display(), count, "names taken from a scene");
 
     let file = path.file_name().unwrap_or_default().to_string_lossy();

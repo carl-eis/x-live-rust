@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use slint::{ComponentHandle as _, ModelRc, StandardListViewItem, VecModel};
+use slint::{ComponentHandle as _, ModelRc, VecModel};
 use xlive_core::markers;
 use xlive_core::merge::{
     self, InputFile, MergeError, MergePlan, MergeReport, MergeSettings, channel_range,
@@ -16,7 +16,7 @@ use xlive_core::split::MAX_CHANNELS;
 use xlive_core::wav::MAX_TAKE_BYTES;
 
 use super::app::App;
-use super::generated::{MainWindow, MergeState};
+use super::generated::{MainWindow, MergeRow, MergeState};
 use super::split_tab::duration;
 use super::{files, message};
 
@@ -27,7 +27,7 @@ const NOTABLE_PADDING_SECONDS: f64 = 0.1;
 
 #[derive(Default)]
 pub(crate) struct MergeTab {
-    rows: Rc<VecModel<ModelRc<StandardListViewItem>>>,
+    rows: Rc<VecModel<MergeRow>>,
     files: RefCell<Vec<Entry>>,
 }
 
@@ -35,6 +35,14 @@ struct Entry {
     path: PathBuf,
     /// The file, or why it can't be used.
     input: Result<InputFile, String>,
+}
+
+/// Why Merge can't start yet.
+enum NotReady {
+    /// Something the user still has to do, such as adding files.
+    Step(String),
+    /// Something wrong, such as a file that can't be used.
+    Problem(String),
 }
 
 /// What the tab's fields say to do.
@@ -172,7 +180,13 @@ fn update(app: &App) {
             let input = match &entry.input {
                 Ok(input) => input,
                 Err(reason) => {
-                    return row(["-", &name, "", "", &format!("Can't be used: {reason}")]);
+                    return MergeRow {
+                        channels: "-".into(),
+                        file: name.into(),
+                        note: format!("Can't be used: {reason}").into(),
+                        usable: false,
+                        ..MergeRow::default()
+                    };
                 }
             };
             let count = input.channels();
@@ -192,7 +206,14 @@ fn update(app: &App) {
             } else {
                 String::new()
             };
-            row([&channels, &name, &input.describe_format(), &length, &note])
+            MergeRow {
+                channels: channels.into(),
+                file: name.into(),
+                format: input.describe_format().into(),
+                length: length.into(),
+                note: note.into(),
+                usable: true,
+            }
         })
         .collect();
     app.merge.rows.set_vec(rows);
@@ -203,13 +224,17 @@ fn update(app: &App) {
     };
     state.set_summary(summary.into());
     drop(files);
-    let problem = ready(app, &state).err().unwrap_or_default();
-    state.set_problem(problem.into());
+    show_problem(&state, ready(app, &state).err());
 }
 
-fn row(cells: [&str; 5]) -> ModelRc<StandardListViewItem> {
-    let items: Vec<_> = cells.into_iter().map(StandardListViewItem::from).collect();
-    ModelRc::new(VecModel::from(items))
+fn show_problem(state: &MergeState<'_>, problem: Option<NotReady>) {
+    let (text, error) = match problem {
+        None => (String::new(), false),
+        Some(NotReady::Step(text)) => (text, false),
+        Some(NotReady::Problem(text)) => (text, true),
+    };
+    state.set_problem(text.into());
+    state.set_problem_is_error(error);
 }
 
 /// `Session: 8 channels (5 used, 6-8 silent), 48 kHz, 03:12, 1 take`.
@@ -236,10 +261,11 @@ fn describe(plan: &MergePlan) -> String {
 }
 
 /// The settings from the tab, or what to do before Merge can start.
-fn ready(app: &App, state: &MergeState<'_>) -> Result<Ready, String> {
+fn ready(app: &App, state: &MergeState<'_>) -> Result<Ready, NotReady> {
+    use NotReady::{Problem, Step};
     let files = app.merge.files.borrow();
     if files.is_empty() {
-        return Err("Add the WAV files to merge.".to_owned());
+        return Err(Step("Add the WAV files to merge.".to_owned()));
     }
     let mut inputs = Vec::with_capacity(files.len());
     for entry in files.iter() {
@@ -247,21 +273,25 @@ fn ready(app: &App, state: &MergeState<'_>) -> Result<Ready, String> {
             Ok(input) => inputs.push(input.clone()),
             Err(_) => {
                 let name = file_name(&entry.path);
-                return Err(format!(
+                return Err(Problem(format!(
                     "Remove {name}, which can't be used, or convert it first."
-                ));
+                )));
             }
         }
     }
-    let plan = MergePlan::new(&inputs, MAX_TAKE_BYTES).map_err(|e| sentence(&e.to_string()))?;
-    let name =
-        SessionName::new(state.get_name().trim()).map_err(|e| format!("Session name: {e}."))?;
-    let markers = markers::parse(&state.get_markers()).map_err(|e| format!("Markers: {e}."))?;
+    let plan =
+        MergePlan::new(&inputs, MAX_TAKE_BYTES).map_err(|e| Problem(sentence(&e.to_string())))?;
+    let name = SessionName::new(state.get_name().trim())
+        .map_err(|e| Problem(format!("Session name: {e}.")))?;
+    let markers =
+        markers::parse(&state.get_markers()).map_err(|e| Problem(format!("Markers: {e}.")))?;
     markers::to_frames(&markers, plan.sample_rate, plan.frames)
-        .map_err(|e| format!("Markers: {e}."))?;
+        .map_err(|e| Problem(format!("Markers: {e}.")))?;
     let output = PathBuf::from(state.get_output().trim());
     if !output.is_absolute() {
-        return Err("Choose the output folder: the X_LIVE folder of an SD card.".to_owned());
+        return Err(Step(
+            "Choose the output folder: the X_LIVE folder of an SD card.".to_owned(),
+        ));
     }
     Ok(Ready {
         inputs: inputs.into_iter().map(|input| input.path).collect(),
@@ -377,7 +407,7 @@ fn start(app: &Rc<App>) {
     let ready = match ready(app, &state) {
         Ok(ready) => ready,
         Err(problem) => {
-            state.set_problem(problem.into());
+            show_problem(&state, Some(problem));
             return;
         }
     };

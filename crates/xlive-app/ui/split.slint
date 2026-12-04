@@ -20,6 +20,14 @@ export struct ChannelRow {
     stereo: bool,
     // The right side of the channel above, so its own settings don't count.
     right-side: bool,
+    // At least one ticked session has this channel (or none is ticked).
+    recorded: bool,
+    // The peak from 0 (-90 dBFS or less) to 1 (full scale), or -1 if unknown.
+    level: float,
+    // Such as "-34 dB", or empty.
+    level-text: string,
+    // Below the silence threshold, so "skip silent" leaves it out.
+    silent: bool,
 }
 
 export global SplitState {
@@ -39,6 +47,10 @@ export global SplitState {
     in-out property <bool> skip-silent;
     in-out property <string> silence;
     in-out property <bool> markers;
+    in-out property <bool> dither;
+    in-out property <bool> reaper;
+    // Which session the levels in the channel table come from.
+    in property <string> levels-text;
     in property <string> error;
 
     callback browse-source();
@@ -55,7 +67,116 @@ export global SplitState {
     callback delete-preset();
     callback names-from-scene();
     callback browse-output();
+    // "Skip silent" or its threshold changed.
+    callback silence-changed();
     callback split();
+}
+
+// The peak of one channel: a bar with the level written on it.
+component LevelMeter inherits Rectangle {
+    in property <int> number;
+    in property <float> level;
+    in property <string> text;
+    in property <bool> silent;
+
+    width: 64px;
+    height: 22px;
+    border-radius: 3px;
+    background: Palette.alternate-background;
+    accessible-role: AccessibleRole.text;
+    accessible-label: "Level of channel " + root.number;
+    accessible-value: root.silent ? "silent, " + root.text : root.text;
+
+    if root.level > 0: Rectangle {
+        x: 0;
+        width: parent.width * min(1, root.level);
+        border-radius: 3px;
+        background: root.silent ? #8a8a8a66 : root.level > 0.95 ? #d1343899 : #3a9b4c99;
+    }
+
+    Text {
+        text: root.silent ? "silent" : root.text;
+        font-size: 11px;
+        color: Palette.foreground;
+        opacity: root.silent ? 0.7 : 1;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    Tooltip {
+        text: root.silent
+            ? @markdown("Peak \{root.text}: below the silence threshold, so the split leaves it out")
+            : @markdown("Peak \{root.text}");
+    }
+}
+
+// Solo: listen to this channel (or pair) alone. Clicking it again goes back to the ticked channels.
+component SoloButton inherits Rectangle {
+    in property <int> number;
+    in property <bool> on;
+    in property <bool> enabled;
+    callback clicked();
+
+    width: 28px;
+    height: 26px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.on ? #c99a00 : Palette.border;
+    background: root.on ? #e8b500 : transparent;
+    opacity: root.enabled ? 1 : 0.4;
+    accessible-role: button;
+    accessible-label: "Solo channel " + root.number;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    Text {
+        text: "S";
+        font-weight: 600;
+        color: root.on ? #000000 : Palette.foreground;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    // Takes the focus when clicked, away from a name field, so Up and Down then move the solo.
+    // Space isn't used here: it plays or pauses.
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+
+        TouchArea {
+            enabled: root.enabled;
+            clicked => {
+                keys.focus();
+                root.clicked();
+            }
+        }
+    }
+
+    if keys.has-focus: Rectangle {
+        border-radius: 5px;
+        border-width: 2px;
+        border-color: Palette.accent-background;
+    }
+
+    Tooltip {
+        text: root.enabled
+            ? @markdown("Solo: listen to this channel alone. Up and Down move the solo")
+            : @markdown("Play a session to solo its channels");
+    }
 }
 
 component SessionList inherits VerticalLayout {
@@ -243,49 +364,94 @@ component ChannelTable inherits VerticalLayout {
         ListView {
             width: parent.width - 2px;
             height: parent.height - 2px;
-            for row in SplitState.channels: HorizontalLayout {
+            for row in SplitState.channels: Rectangle {
                 height: 38px;
-                padding: 3px;
-                padding-left: 8px;
-                padding-right: 16px;
-                spacing: 8px;
-                CheckBox {
-                    width: 56px;
-                    text: row.number;
-                    accessible-label: "Extract channel " + row.number;
-                    enabled: !row.right-side;
-                    checked <=> row.extract;
-                    toggled => {
-                        SplitState.channels-changed();
+                // Rows no ticked session has.
+                opacity: row.recorded ? 1 : 0.45;
+                HorizontalLayout {
+                    padding: 3px;
+                    padding-left: 8px;
+                    padding-right: 16px;
+                    spacing: 8px;
+                    CheckBox {
+                        width: 56px;
+                        text: row.number;
+                        accessible-label: "Extract channel " + row.number;
+                        enabled: !row.right-side;
+                        checked <=> row.extract;
+                        toggled => {
+                            SplitState.channels-changed();
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        SoloButton {
+                            number: row.number;
+                            // Hidden on the right side of a pair: the left one solos both.
+                            opacity: row.right-side ? 0 : self.enabled ? 1 : 0.4;
+                            enabled: PlayerState.loaded && !row.right-side
+                                && row.number <= PlayerState.channels;
+                            on: PlayerState.solo == row.number
+                                || (row.right-side && PlayerState.solo == row.number - 1);
+                            clicked => {
+                                PlayerState.solo-channel(row.number);
+                            }
+                        }
+                    }
+
+                    if row.right-side: Label {
+                        horizontal-stretch: 1;
+                        text: "(right of " + (row.number - 1) + ")";
+                        opacity: 0.7;
+                    }
+                    if !row.right-side: LineEdit {
+                        horizontal-stretch: 1;
+                        enabled: row.extract;
+                        placeholder-text: "Name";
+                        accessible-label: "Name of channel " + row.number;
+                        text <=> row.name;
+                        edited => {
+                            SplitState.channels-changed();
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        LevelMeter {
+                            number: row.number;
+                            opacity: row.level >= 0 ? 1 : 0.3;
+                            level: row.level;
+                            text: row.level-text;
+                            silent: row.silent;
+                        }
+                    }
+
+                    CheckBox {
+                        // Kept the same width on the right side of a pair, so the columns line up.
+                        opacity: row.right-side ? 0 : 1;
+                        text: "Stereo";
+                        accessible-label: "Stereo, channel " + row.number + " with next";
+                        enabled: !row.right-side && row.extract
+                            && row.number < SplitState.channels.length;
+                        checked <=> row.stereo;
+                        toggled => {
+                            SplitState.channels-changed();
+                        }
                     }
                 }
 
-                if row.right-side: Label {
-                    horizontal-stretch: 1;
-                    text: "(right of " + (row.number - 1) + ")";
-                    opacity: 0.7;
-                }
-                if !row.right-side: LineEdit {
-                    horizontal-stretch: 1;
-                    enabled: row.extract;
-                    placeholder-text: "Name";
-                    accessible-label: "Name of channel " + row.number;
-                    text <=> row.name;
-                    edited => {
-                        SplitState.channels-changed();
-                    }
-                }
-                if !row.right-side: CheckBox {
-                    text: "Stereo with next";
-                    accessible-label: "Stereo, channel " + row.number + " with next";
-                    enabled: row.extract && row.number < SplitState.channels.length;
-                    checked <=> row.stereo;
-                    toggled => {
-                        SplitState.channels-changed();
-                    }
+                if !row.recorded: Tooltip {
+                    text: @markdown("None of the ticked sessions has channel \{row.number}");
                 }
             }
         }
+    }
+
+    Label {
+        text: SplitState.levels-text;
+        opacity: 0.7;
+        overflow: elide;
     }
 }
 
@@ -310,12 +476,18 @@ export component SplitPage inherits VerticalLayout {
             clicked => {
                 SplitState.browse-source();
             }
+            Tooltip {
+                text: @markdown("Choose the source (Ctrl+O)");
+            }
         }
 
         Button {
             text: "Refresh";
             clicked => {
                 SplitState.scan();
+            }
+            Tooltip {
+                text: @markdown("Read the source again (F5)");
             }
         }
     }
@@ -369,6 +541,16 @@ export component SplitPage inherits VerticalLayout {
         }
 
         CheckBox {
+            text: "Dither";
+            // Only 8 and 16 bits lose anything.
+            enabled: SplitState.bit-depth <= 1;
+            checked <=> SplitState.dither;
+            Tooltip {
+                text: @markdown("Add a little noise when reducing to 16 or 8 bits, so quiet passages don't distort");
+            }
+        }
+
+        CheckBox {
             text: "Number file names";
             checked <=> SplitState.number-names;
         }
@@ -379,8 +561,24 @@ export component SplitPage inherits VerticalLayout {
         }
 
         CheckBox {
+            text: "REAPER project";
+            checked <=> SplitState.reaper;
+            Tooltip {
+                text: @markdown("Also write a REAPER project with one track per file, and the markers");
+            }
+        }
+
+        Rectangle { }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        CheckBox {
             text: "Skip silent channels below";
             checked <=> SplitState.skip-silent;
+            toggled => {
+                SplitState.silence-changed();
+            }
         }
 
         LineEdit {
@@ -388,6 +586,9 @@ export component SplitPage inherits VerticalLayout {
             accessible-label: "Silence threshold in dBFS";
             enabled: SplitState.skip-silent;
             text <=> SplitState.silence;
+            edited => {
+                SplitState.silence-changed();
+            }
         }
 
         Label {
@@ -405,6 +606,9 @@ export component SplitPage inherits VerticalLayout {
             enabled: SplitState.selected-count > 0 && !JobState.running;
             clicked => {
                 SplitState.split();
+            }
+            Tooltip {
+                text: @markdown("Ctrl+Enter");
             }
         }
 

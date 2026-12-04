@@ -1,11 +1,21 @@
 // The Merge tab.
 
-import { Button, LineEdit, StandardTableView } from "std-widgets.slint";
+import { Button, LineEdit, ListView, Palette } from "std-widgets.slint";
 import { ErrorText, JobState, Label, Row } from "common.slint";
 
+export struct MergeRow {
+    // Such as "2-3", or "-".
+    channels: string,
+    file: string,
+    format: string,
+    length: string,
+    note: string,
+    // False if the file can't be merged; `note` says why.
+    usable: bool,
+}
+
 export global MergeState {
-    // Channels, file, format, length, note.
-    in property <[[StandardListViewItem]]> files;
+    in property <[MergeRow]> files;
     in-out property <int> current: -1;
     // The session the files make, or empty.
     in property <string> summary;
@@ -14,6 +24,8 @@ export global MergeState {
     in-out property <string> output;
     // Why Merge can't start yet, or empty.
     in property <string> problem;
+    // `problem` is something wrong, not just the next step.
+    in property <bool> problem-is-error;
 
     callback add-files();
     callback remove();
@@ -27,6 +39,155 @@ export global MergeState {
     callback merge();
 }
 
+// The files, in channel order. Every other row has a light stripe; the text keeps its colour.
+component FileTable inherits Rectangle {
+    border-width: 1px;
+    border-color: Palette.border;
+    border-radius: 4px;
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow && MergeState.current > 0) {
+                MergeState.current -= 1;
+                return accept;
+            }
+            if (event.text == Key.DownArrow && MergeState.current < MergeState.files.length - 1) {
+                MergeState.current += 1;
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 1px;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 16px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 8px;
+                Label {
+                    width: 60px;
+                    text: "Ch";
+                    font-weight: 600;
+                }
+
+                Label {
+                    horizontal-stretch: 1;
+                    min-width: 120px;
+                    text: "File";
+                    font-weight: 600;
+                }
+
+                Label {
+                    width: 170px;
+                    text: "Format";
+                    font-weight: 600;
+                }
+
+                Label {
+                    width: 70px;
+                    text: "Length";
+                    font-weight: 600;
+                }
+
+                Label {
+                    horizontal-stretch: 1;
+                    min-width: 120px;
+                    text: "Note";
+                    font-weight: 600;
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Palette.border;
+            }
+
+            ListView {
+                vertical-stretch: 1;
+                for row[index] in MergeState.files: item := Rectangle {
+                    property <bool> selected: index == MergeState.current;
+                    property <color> text-color: self.selected ? Palette.selection-foreground : Palette.foreground;
+                    height: 30px;
+                    background: self.selected ? Palette.selection-background
+                        : mod(index, 2) == 1 ? Palette.alternate-background : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.file;
+                    accessible-description: "channel " + row.channels + ", " + row.format + ", " + row.length + (row.note == "" ? "" : ", " + row.note);
+                    accessible-item-selectable: true;
+                    accessible-item-selected: self.selected;
+                    accessible-item-index: index;
+                    accessible-item-count: MergeState.files.length;
+                    accessible-action-default => {
+                        MergeState.current = index;
+                    }
+
+                    TouchArea {
+                        clicked => {
+                            MergeState.current = index;
+                            keys.focus();
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 16px;
+                        spacing: 8px;
+                        Text {
+                            width: 60px;
+                            text: row.channels;
+                            color: item.text-color;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 120px;
+                            text: row.file;
+                            color: item.text-color;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            width: 170px;
+                            text: row.format;
+                            color: item.text-color;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            width: 70px;
+                            text: row.length;
+                            color: item.text-color;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 120px;
+                            text: row.note;
+                            color: row.usable || item.selected ? item.text-color : #d13438;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if MergeState.files.length == 0: Label {
+        width: parent.width - 48px;
+        text: "Add the WAV files to merge with Add files... (Ctrl+O). Channels follow the list order, and a stereo file fills two.";
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        opacity: 0.7;
+    }
+}
+
 export component MergePage inherits VerticalLayout {
     padding: 10px;
     spacing: 8px;
@@ -37,6 +198,9 @@ export component MergePage inherits VerticalLayout {
             enabled: !JobState.running;
             clicked => {
                 MergeState.add-files();
+            }
+            Tooltip {
+                text: @markdown("Ctrl+O");
             }
         }
 
@@ -85,17 +249,8 @@ export component MergePage inherits VerticalLayout {
         }
     }
 
-    StandardTableView {
+    FileTable {
         vertical-stretch: 1;
-        columns: [
-            { title: "Ch", min-width: 70px },
-            { title: "File", min-width: 160px, horizontal-stretch: 1 },
-            { title: "Format", min-width: 170px },
-            { title: "Length", min-width: 90px },
-            { title: "Note", min-width: 160px, horizontal-stretch: 1 },
-        ];
-        rows: MergeState.files;
-        current-row <=> MergeState.current;
     }
 
     Label {
@@ -164,12 +319,21 @@ export component MergePage inherits VerticalLayout {
             clicked => {
                 MergeState.merge();
             }
+            Tooltip {
+                text: @markdown("Ctrl+Enter");
+            }
         }
 
-        ErrorText {
+        // Red only for what is wrong; the next step in the normal colour.
+        if MergeState.problem-is-error: ErrorText {
             horizontal-stretch: 1;
             vertical-alignment: center;
             text: MergeState.problem;
+        }
+        if !MergeState.problem-is-error: Label {
+            horizontal-stretch: 1;
+            text: MergeState.problem;
+            wrap: word-wrap;
         }
     }
 

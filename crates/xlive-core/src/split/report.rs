@@ -29,6 +29,8 @@ pub struct SessionOutput {
     pub files: Vec<String>,
     /// Whether `markers.txt` was written.
     pub markers: bool,
+    /// The REAPER project's file name, if one was written.
+    pub reaper: Option<String>,
     pub skipped: Vec<Skipped>,
     pub warnings: Vec<String>,
 }
@@ -94,6 +96,9 @@ impl fmt::Display for SessionOutput {
         }
         if self.markers {
             writeln!(f, "  Markers: cue points in each file, and markers.txt")?;
+        }
+        if let Some(reaper) = &self.reaper {
+            writeln!(f, "  REAPER project: {reaper}")?;
         }
         if !self.skipped.is_empty() {
             let skipped: Vec<_> = self.skipped.iter().map(ToString::to_string).collect();

@@ -474,6 +474,8 @@ fn splitting_and_merging_gives_back_the_samples_and_markers() {
         number_names: true,
         silence_dbfs: None,
         markers: true,
+        dither: false,
+        reaper: false,
     };
     let report = split::split(
         std::slice::from_ref(&original),

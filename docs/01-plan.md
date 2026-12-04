@@ -2,7 +2,8 @@
 
 ## 0. Progress
 
-As of 2026-12-03. Phases 0 to 7 are merged to `master`. The latest release is v0.2.0.
+As of 2026-12-04. Phases 0 to 7 are merged to `master`. The latest release is v0.2.0. Phase 8 is on
+the branch `feat/workflow-improvements`.
 
 | Phase | State |
 |---|---|
@@ -14,6 +15,7 @@ As of 2026-12-03. Phases 0 to 7 are merged to `master`. The latest release is v0
 | 5. Merge | **Built and checked locally. Not done:** the X32 hasn't loaded a merged session yet. |
 | 6. Console checks and release | **v0.1.0 released** on 2026-12-03, with merge marked untested. **Not done:** every console check (`02-console-checks.md`). |
 | 7. Playback | **Built and checked locally**, on a 48 kHz sound output only. Merged (PR #5) and **released in v0.2.0** on 2026-12-03, with merge still marked untested. |
+| 8. Workflow | **Built and checked locally**, except opening a project in REAPER and listening to dither. Not yet merged. |
 
 **Phase 0, checked:** format, clippy, the one test (logging) and the release build pass. The release
 exe opens its window; both tabs, About and Quit work; it writes its log file. The exe is 14.5 MB, and
@@ -187,6 +189,56 @@ two channels, unplugging the output while playing, dragging the seek bar with th
 - The sound output is paused when playback is paused, so it doesn't keep Windows awake.
 - The volume slider is squared (80 % is about -4 dB) and isn't saved.
 - The default Windows output is used, as it is when playback starts; there is no device choice.
+
+**Phase 8, built:** the workflow items of `03-improvement-suggestions.md` §4, except §4.9:
+- §4.1 a peak meter on each channel row, from a quick scan and from playback, with "silent" on the
+  rows "skip silent" will leave out;
+- §4.2 a solo button (**S**) on each row, moved with Up and Down;
+- §4.3 keyboard shortcuts (Space, Up, Down, Ctrl+O, F5, Ctrl+Enter, Esc), in tooltips and About;
+- §4.4 rows no ticked session has are dimmed;
+- §4.5 the player bar is one line until a session is loaded;
+- §4.6 the Merge list: next steps no longer red, rows striped instead of dimmed, a hint in the empty
+  list;
+- §4.7 a REAPER project per split session;
+- §4.8 TPDF dither for 16 and 8-bit output, on by default.
+
+**Phase 8, checked:**
+- Unit tests: dither stays within one step and keeps the average, saturates at full scale, and leaves
+  24 and 32 bits alone; the same seed gives the same noise; the level scan is exact on a short
+  session and samples a long one, and stops when cancelled; the renderer's peaks; the REAPER text,
+  its quoting, a project named like a numbered folder, and silent files left out of it; a 16-bit
+  split with dither stays within one step of the plain one; old settings files get the new defaults.
+- The release build, driven through Windows UI Automation on the example recordings, with
+  `config.json` backed up and restored: the levels showed for the first ticked session, and
+  channels 5 and 8 of `5D094CD5` showed as silent, as the split then skipped them (-92 and
+  -98 dBFS). Solo by click and by Up and Down; Space paused. Ctrl+Enter split one session with a
+  REAPER project, and Esc closed the summary. On the Merge tab, Ctrl+O added six files through the
+  file dialog, the rows were striped, and Down moved the selection. The window at its minimum size.
+
+**Phase 8, not checked:** opening a project in REAPER (it isn't installed here), listening to
+dithered output, the level scan from an SD card, and a screen reader.
+
+**Phase 8, choices made:**
+- The levels are of one session, the one in the player or else the first ticked one, because the
+  table is shared by all ticked sessions. The line under the table names it.
+- The quick scan reads all of a session up to 256 × 4096 frames (about 22 s at 48 kHz), and that
+  many evenly spaced pieces of a longer one (at most 64 MB for 16 channels). Playing raises the
+  levels to what was heard. So "silent" is a good guess on a long session, not a promise; the split
+  still measures every sample.
+- A stereo pair is marked silent only if both sides are, as the split does.
+- Solo uses the same sources as **Listen**: soloing the left channel of a pair plays the pair.
+  Clicking **S** takes the keyboard focus from a name field, so Up and Down then move the solo.
+  In a text field the keys stay with the field. There is no mute: unticking a channel already
+  takes it out of "Ticked channels".
+- "Stereo with next" became **Stereo**, to make room for the solo button and the meter. Its
+  accessible label still says "with next".
+- The REAPER project is off by default, and its tracks are named like their files. Files are
+  referred to by name, so REAPER finds them next to the project.
+- Dither is on by default and only changes 16 and 8-bit output. Each file has its own noise,
+  seeded by its position, so a split gives the same files every time.
+- Dropping files on the window isn't possible: the winit backend of Slint 1.18 doesn't pass
+  dropped files on.
+- §4.9 (a recording that continues on a second card) needs a real example first.
 
 **Open question:** should merge convert sample rates? The plan refuses files that don't match (§2.5).
 
@@ -420,16 +472,19 @@ Source  [D:\...\X_LIVE                     ] [Browse]
  [x] 2026-08-09 09:30:02   16 ch  48 kHz  00:39   (unnamed)
 
 Preset  [Sunday band v] [Save as] [Delete]      [Names from scene...]
- Ch  Extract  Name           Stereo with next
-  1   [x]     Kick            [ ]
-  5   [x]     Keys            [x]
-  6    -      (right of 5)
+ Ch  Extract  Solo  Name            Level      Stereo
+  1   [x]     [S]   Kick            [-12 dB]   [ ]
+  5   [x]     [S]   Keys            [-18 dB]   [x]
+  6    -            (right of 5)    [-19 dB]
+  7   [x]     [S]                   [silent]   [ ]
+Levels of 2026-08-09 09:30:02, from a quick scan
 
 2026-08-09 09:30:02                     Listen [Ticked channels v]  Volume [---o-]
 [Play] [Stop] [-10 s] [+10 s]   0:15 [========o----------------] 0:39      [Close]
 
-Output [E:\Multitracks] [Browse]   Bits [24 v]   [x] Number file names
-[x] Skip silent channels below [-70] dBFS   [x] Export markers
+Output [E:\Multitracks] [Browse]
+Bits [24 v]  [x] Dither  [x] Number file names  [x] Export markers  [ ] REAPER project
+[x] Skip silent channels below [-70] dBFS
 [ Split 2 sessions ]
 ```
 
@@ -438,6 +493,7 @@ Output [E:\Multitracks] [Browse]   Bits [24 v]   [x] Number file names
 - With "skip silent" on, a stereo pair is kept if either side has signal.
 - The finish summary lists each session's files, skipped channels, warnings and elapsed time.
 - Each session row has **Play**, which loads it into the player bar (Phase 7).
+- Each channel row has a solo button and a level meter (Phase 8).
 
 **Merge tab**
 
@@ -582,6 +638,16 @@ Rust or the Visual C++ redistributable.
 
 **Done when:** the core is tested on generated sessions with several takes and both sample rates,
 and a console recording plays, seeks and stops in the release build. Listen to one by ear.
+
+### Phase 8: Workflow (built, REAPER check open)
+
+1. Levels in the channel table: a quick scan in the core, raised by playback; silent rows marked.
+2. Solo on each channel row, and keyboard shortcuts.
+3. Dimmed rows past the ticked sessions, a smaller player bar, and the Merge tab polish.
+4. A REAPER project per split session, and TPDF dither for 16 and 8 bits.
+
+**Done when:** the core parts are tested, the release build is driven through the new controls on a
+console recording, and a split's project opens in REAPER with its tracks and markers.
 
 ## 6. Risks
 

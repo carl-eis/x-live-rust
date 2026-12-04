@@ -11,6 +11,8 @@ fn settings(output: &Path) -> SplitSettings {
         number_names: true,
         silence_dbfs: None,
         markers: true,
+        dither: false,
+        reaper: false,
     }
 }
 
@@ -138,6 +140,60 @@ fn exports_markers() {
     assert!(folder.ends_with("2026-08-09 09-27-34 A_B_ take (2)"));
     assert!(!folder.join(MARKERS_FILE).exists());
     assert!(read(&folder.join("01.wav")).0.cues.is_empty());
+}
+
+#[test]
+fn writes_a_reaper_project_for_the_files_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fixture = SessionFixture {
+        markers: vec![480],
+        name: "Sunday",
+        ..SessionFixture::default()
+    };
+    let source = fixture.write(tmp.path());
+    set_channel(&source, 8, 1, 0);
+    let mut settings = settings(&tmp.path().join("out"));
+    settings.reaper = true;
+    settings.silence_dbfs = Some(-70.0);
+    settings.channels[0].name = "Kick".to_owned();
+    for _ in 0..2 {
+        let output = only(run(&source, &settings));
+        let folder = output.folder.unwrap();
+        // The project is named like its folder, also when that got a number.
+        let name = format!("{}.RPP", folder.file_name().unwrap().to_string_lossy());
+        assert_eq!(output.reaper.as_deref(), Some(name.as_str()));
+        let text = fs::read_to_string(folder.join(&name)).unwrap();
+        assert_eq!(
+            text.matches("<TRACK").count(),
+            7,
+            "the silent file has none"
+        );
+        assert!(text.contains("FILE \"01_Kick.wav\""));
+        assert!(!text.contains("02.wav"));
+        assert!(text.contains("MARKER 1 0.010000"));
+    }
+}
+
+#[test]
+fn dithers_16_bit_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = SessionFixture::default().write(tmp.path());
+    let mut settings = settings(&tmp.path().join("out"));
+    settings.format = SampleFormat::I16;
+    settings.dither = true;
+    let output = only(run(&source, &settings));
+    let (info, samples) = read(&output.folder.unwrap().join("03.wav"));
+    assert_eq!(info.spec.format, SampleFormat::I16);
+    let original: Vec<_> = (0..1024).map(|f| SessionFixture::sample(2, f)).collect();
+    let mut plain = Vec::new();
+    sample::encode(&original, SampleFormat::I16, &mut plain);
+    let mut rounded = Vec::new();
+    sample::decode(&plain, SampleFormat::I16, &mut rounded);
+    assert_ne!(samples, rounded, "dither changes some samples");
+    // By at most one 16-bit step, apart from saturation.
+    for (dithered, rounded) in samples.iter().zip(&rounded) {
+        assert!((i64::from(*dithered) - i64::from(*rounded)).abs() <= 1 << 16);
+    }
 }
 
 #[test]
