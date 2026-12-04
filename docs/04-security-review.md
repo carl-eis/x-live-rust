@@ -76,7 +76,7 @@ deleted, so there is no hidden content in old commits.
 | Local recordings path | `docs/01-plan.md:28`, `:46`, `:244`, and in history | See P2 |
 | Sibling project name | `docs/01-plan.md` (P3) | |
 | Session IDs of real recordings (`5D094B71`, `5D094CD5`) | tests, `docs/` | Only encode a date and time; harmless |
-| Screenshots | `docs/images/split.png`, `merge.png` | Checked: example paths `X:\X_LIVE`, `X:\Multitracks`, invented session and file names; PNG chunks are only `IHDR sRGB gAMA pHYs IDAT IEND`, no text or EXIF metadata |
+| Screenshots | `docs/images/split.png`, `merge.png`, `split-maximised.png`, `split-maximised-before.png` | Checked: example paths `X:\X_LIVE`, `X:\Multitracks`, invented session and file names, generic channel names; PNG chunks are only `IHDR sRGB gAMA pHYs IDAT IEND`, no text or EXIF metadata |
 
 No `C:\Users\…` path, machine name or email address appears in any tracked file. The README's
 test example uses `D:\path\to\X_LIVE`.
