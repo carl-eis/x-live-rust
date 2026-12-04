@@ -6,7 +6,6 @@ use crate::wav::{TAKE_HEADER_BYTES, WavInfo};
 fn settings(output: &Path) -> SplitSettings {
     SplitSettings {
         output: output.to_owned(),
-        channels: vec![ChannelSetup::default(); MAX_CHANNELS],
         format: SampleFormat::I24,
         number_names: true,
         silence_dbfs: None,
@@ -16,9 +15,27 @@ fn settings(output: &Path) -> SplitSettings {
     }
 }
 
+/// Every channel, as single files without names.
+fn all_channels() -> Vec<ChannelSetup> {
+    vec![ChannelSetup::default(); MAX_CHANNELS]
+}
+
+/// Each folder with the same channel setup.
+fn jobs(folders: &[PathBuf], channels: &[ChannelSetup]) -> Vec<SessionJob> {
+    let job = |folder: &PathBuf| SessionJob {
+        folder: folder.clone(),
+        channels: channels.to_vec(),
+    };
+    folders.iter().map(job).collect()
+}
+
 fn run(folder: &Path, settings: &SplitSettings) -> SplitReport {
-    let folders = [folder.to_owned()];
-    split(&folders, settings, &CancelFlag::default(), &mut |_| {}).unwrap()
+    run_with(folder, settings, &all_channels())
+}
+
+fn run_with(folder: &Path, settings: &SplitSettings, channels: &[ChannelSetup]) -> SplitReport {
+    let jobs = jobs(&[folder.to_owned()], channels);
+    split(&jobs, settings, &CancelFlag::default(), &mut |_| {}).unwrap()
 }
 
 fn only(report: SplitReport) -> SessionOutput {
@@ -91,8 +108,9 @@ fn writes_stereo_pairs_in_every_bit_depth() {
     let tmp = tempfile::tempdir().unwrap();
     let source = SessionFixture::default().write(tmp.path());
     let mut settings = settings(&tmp.path().join("out"));
-    settings.channels[4].stereo = true;
-    settings.channels[4].name = "Keys".to_owned();
+    let mut channels = all_channels();
+    channels[4].stereo = true;
+    channels[4].name = "Keys".to_owned();
     for format in [
         SampleFormat::U8,
         SampleFormat::I16,
@@ -100,7 +118,7 @@ fn writes_stereo_pairs_in_every_bit_depth() {
         SampleFormat::I32,
     ] {
         settings.format = format;
-        let output = only(run(&source, &settings));
+        let output = only(run_with(&source, &settings, &channels));
         assert_eq!(output.files.len(), 7);
         let (info, samples) = read(&output.folder.unwrap().join("05-06_Keys.wav"));
         assert_eq!((info.spec.channels, info.spec.format), (2, format));
@@ -155,9 +173,10 @@ fn writes_a_reaper_project_for_the_files_kept() {
     let mut settings = settings(&tmp.path().join("out"));
     settings.reaper = true;
     settings.silence_dbfs = Some(-70.0);
-    settings.channels[0].name = "Kick".to_owned();
+    let mut channels = all_channels();
+    channels[0].name = "Kick".to_owned();
     for _ in 0..2 {
-        let output = only(run(&source, &settings));
+        let output = only(run_with(&source, &settings, &channels));
         let folder = output.folder.unwrap();
         // The project is named like its folder, also when that got a number.
         let name = format!("{}.RPP", folder.file_name().unwrap().to_string_lossy());
@@ -209,10 +228,11 @@ fn skips_silent_files() {
     set_channel(&source, 8, 4, 0);
     let out = tmp.path().join("out");
     let mut settings = settings(&out);
-    settings.channels[4].stereo = true;
+    let mut channels = all_channels();
+    channels[4].stereo = true;
     settings.silence_dbfs = Some(-70.0);
 
-    let report = run(&source, &settings);
+    let report = run_with(&source, &settings, &channels);
     let summary = report.to_string();
     assert!(
         summary.contains("Skipped as silent: 01 (no signal), 02 (peak -80.0 dBFS)"),
@@ -226,7 +246,7 @@ fn skips_silent_files() {
     // Nothing left at all.
     fs::remove_dir_all(&out).unwrap();
     settings.silence_dbfs = Some(1.0);
-    let report = run(&source, &settings);
+    let report = run_with(&source, &settings, &channels);
     assert!(report.to_string().contains("NOTHING WRITTEN"));
     let output = only(report);
     assert_eq!((output.folder, output.skipped.len()), (None, 7));
@@ -249,7 +269,8 @@ fn cancelling_removes_only_the_unfinished_session() {
     let mut part_files_seen = false;
     // Each session gives two reports, so the third comes from the middle of the second session.
     let mut reports = 0;
-    let report = split(&folders, &settings(&out), &cancel, &mut |progress| {
+    let jobs = jobs(&folders, &all_channels());
+    let report = split(&jobs, &settings(&out), &cancel, &mut |progress| {
         reports += 1;
         assert_eq!(progress.done_bytes, reports * 32768);
         assert_eq!(progress.total_bytes, 6 * 32768);
@@ -276,14 +297,53 @@ fn cancelling_removes_only_the_unfinished_session() {
 }
 
 #[test]
+fn each_session_has_its_own_channel_setup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [first, second] = [1, 2].map(|id| {
+        let fixture = SessionFixture {
+            id: SessionId(0x5D09_4B71 + id),
+            ..SessionFixture::default()
+        };
+        fixture.write(tmp.path())
+    });
+    let mut kick = all_channels();
+    kick[0].name = "Kick".to_owned();
+    let mut keys = all_channels();
+    keys[0].stereo = true;
+    keys[0].name = "Keys".to_owned();
+    keys[7].extract = false;
+    let jobs = [
+        SessionJob {
+            folder: first,
+            channels: kick,
+        },
+        SessionJob {
+            folder: second,
+            channels: keys,
+        },
+    ];
+    let out = tmp.path().join("out");
+    let report = split(&jobs, &settings(&out), &CancelFlag::default(), &mut |_| {}).unwrap();
+    let files: Vec<_> = report
+        .sessions
+        .into_iter()
+        .map(|s| s.result.unwrap().files)
+        .collect();
+    assert_eq!(files[0][..2], ["01_Kick.wav", "02.wav"]);
+    assert_eq!(files[0].len(), 8);
+    assert_eq!(files[1][..2], ["01-02_Keys.wav", "03.wav"]);
+    assert_eq!(files[1].len(), 6);
+}
+
+#[test]
 fn a_damaged_session_does_not_stop_the_others() {
     let tmp = tempfile::tempdir().unwrap();
     let damaged = tmp.path().join("00000001");
     fs::create_dir(&damaged).unwrap();
     let good = SessionFixture::default().write(tmp.path());
     let settings = settings(&tmp.path().join("out"));
-    let folders = [damaged.clone(), good];
-    let report = split(&folders, &settings, &CancelFlag::default(), &mut |_| {}).unwrap();
+    let jobs = jobs(&[damaged.clone(), good], &all_channels());
+    let report = split(&jobs, &settings, &CancelFlag::default(), &mut |_| {}).unwrap();
     assert!(matches!(
         report.sessions[0].result,
         Err(SplitError::Session(SessionError::NoLog))
@@ -296,14 +356,15 @@ fn a_damaged_session_does_not_stop_the_others() {
 fn channels_the_session_does_not_have_are_reported() {
     let tmp = tempfile::tempdir().unwrap();
     let source = SessionFixture::default().write(tmp.path());
-    let mut settings = settings(&tmp.path().join("out"));
+    let settings = settings(&tmp.path().join("out"));
     let output = only(run(&source, &settings));
     assert!(output.warnings[0].ends_with("ignored: 9-32"));
 
-    for channel in &mut settings.channels[..8] {
+    let mut channels = all_channels();
+    for channel in &mut channels[..8] {
         channel.extract = false;
     }
-    let report = run(&source, &settings);
+    let report = run_with(&source, &settings, &channels);
     assert!(matches!(
         report.sessions[0].result,
         Err(SplitError::NoChannels)
@@ -318,7 +379,7 @@ fn refuses_output_inside_a_session() {
     let before = names_in(&source);
     for output in [source.clone(), source.join("a").join("b")] {
         let result = split(
-            std::slice::from_ref(&source),
+            &jobs(std::slice::from_ref(&source), &all_channels()),
             &settings(&output),
             &CancelFlag::default(),
             &mut |_| {},
@@ -360,7 +421,13 @@ fn console_recordings_split() {
     let found = crate::session::scan(&var("XLIVE_TEST_DATA")).unwrap();
     let folders: Vec<_> = found.into_iter().map(|f| f.folder).collect();
     let settings = settings(&var("XLIVE_TEST_OUTPUT"));
-    let report = split(&folders, &settings, &CancelFlag::default(), &mut |_| {}).unwrap();
+    let report = split(
+        &jobs(&folders, &all_channels()),
+        &settings,
+        &CancelFlag::default(),
+        &mut |_| {},
+    )
+    .unwrap();
     eprintln!("{report}");
     assert!(report.sessions.iter().all(|s| s.result.is_ok()));
 }

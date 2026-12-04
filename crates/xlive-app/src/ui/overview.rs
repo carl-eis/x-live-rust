@@ -1,8 +1,7 @@
 //! The waveforms: the seek bar of the player, and one in each channel row. One scan of a session
 //! feeds them and the level meters.
 //!
-//! The scan reads the session the levels show (the one in the player, or else the first ticked
-//! one) on another thread, coarse to fine, and sends what it has to the UI thread a few times a
+//! The scan reads the session the levels show (the open recording) on another thread, coarse to fine, and sends what it has to the UI thread a few times a
 //! second. Overviews are kept for the run of the app, so a session is only read once.
 
 use std::collections::HashMap;

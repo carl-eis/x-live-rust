@@ -1,8 +1,8 @@
 //! The level of each channel in the channel table, so the user can see which channels hold anything
 //! before naming them, and which ones "skip silent" will leave out.
 //!
-//! The levels are of one session: the one in the player, or else the first ticked one. The waveform
-//! scan (`overview.rs`) reads a part of it, and playing it raises the levels to what was heard.
+//! The levels are of the open recording, whose channels the table shows. The waveform scan
+//! (`overview.rs`) reads a part of it, and playing it raises the levels to what was heard.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,10 +27,10 @@ pub(crate) struct LevelsState {
     shown: Option<PathBuf>,
 }
 
-/// Shows the levels and waveforms of the session in the player, or else the first ticked one, and
-/// scans it if that hasn't been done. Called when either may have changed.
+/// Shows the levels and waveforms of the open recording, and scans it if that hasn't been done.
+/// Called when it, or the session in the player, may have changed.
 pub(crate) fn refresh(app: &App) {
-    let target = player::loaded_folder(app).or_else(|| app.split.first_selected());
+    let target = app.split.open_recording();
     app.split.levels.borrow_mut().shown.clone_from(&target);
     overview::ensure(app, target.as_ref());
     show(app);
@@ -78,7 +78,7 @@ pub(crate) fn raise(app: &App, folder: &PathBuf, peaks: &[u32]) {
     }
 }
 
-/// Fills in each channel row's level, whether it is silent, and whether a ticked session has it.
+/// Fills in each channel row's level, whether it is silent, and whether the open recording has it.
 pub(crate) fn show(app: &App) {
     let Some(ui) = app.ui() else { return };
     let split_state = ui.global::<SplitState>();
@@ -92,14 +92,18 @@ pub(crate) fn show(app: &App) {
         .get_skip_silent()
         .then(|| split_tab::parse_dbfs(&split_state.get_silence()))
         .flatten();
-    let recorded = app.split.max_selected_channels();
+    let shown = state.shown.clone();
+    let recorded = shown
+        .as_deref()
+        .and_then(|folder| app.split.channels_of(folder))
+        .unwrap_or(0);
 
     let setup = app.split.channel_setup();
     let right_sides = split::right_sides(&setup);
     for (index, row) in app.split.channels.iter().enumerate() {
         let new = {
             let mut row = row.clone();
-            row.recorded = recorded == 0 || index < recorded;
+            row.recorded = index < recorded;
             match peaks.get(index) {
                 Some(&peak) => {
                     let dbfs = peak_dbfs(peak);
@@ -136,7 +140,6 @@ pub(crate) fn show(app: &App) {
 
     let complete = levels.is_some_and(|levels| levels.complete);
     let known = !peaks.is_empty();
-    let shown = state.shown.clone();
     drop(state);
     describe(
         app,
@@ -180,9 +183,9 @@ fn describe(
     let (name, reason) = match shown {
         Some(folder) => {
             let reason = if player::loaded_folder(app).as_deref() == Some(folder) {
-                "the recording that's playing"
+                ", which is playing"
             } else {
-                "the first ticked recording"
+                ""
             };
             (app.split.title_of(folder), reason)
         }
@@ -194,13 +197,8 @@ fn describe(
     let selected = split_tab::selected_count(app);
     let mut note = Vec::new();
     if recorded > 0 && recorded < rows.len() {
-        let these = if selected == 1 {
-            "This recording has"
-        } else {
-            "These recordings have"
-        };
         note.push(format!(
-            "{these} {recorded} channels, so {}–{} are hidden.",
+            "This recording has {recorded} channels, so {}–{} are hidden.",
             recorded + 1,
             rows.len()
         ));
@@ -221,7 +219,7 @@ fn describe(
     };
     state.set_outcome_title(title.into());
     let text = match shown {
-        Some(folder) if selected > 0 => outcome(app, folder, &rows),
+        Some(folder) if app.split.is_selected(folder) => outcome(app, folder, &rows),
         _ => String::new(),
     };
     state.set_outcome_text(text.into());

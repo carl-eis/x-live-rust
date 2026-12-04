@@ -121,7 +121,7 @@ export component MainWindow inherits Window {
 
         KeyBinding {
             keys: @keys(UpArrow);
-            enabled: root.tab == 0 && PlayerState.loaded && !root.dialog-open;
+            enabled: root.tab == 0 && SplitState.open-is-loaded && !root.dialog-open;
             activated => {
                 PlayerState.move-solo(-1);
             }
@@ -129,7 +129,7 @@ export component MainWindow inherits Window {
 
         KeyBinding {
             keys: @keys(DownArrow);
-            enabled: root.tab == 0 && PlayerState.loaded && !root.dialog-open;
+            enabled: root.tab == 0 && SplitState.open-is-loaded && !root.dialog-open;
             activated => {
                 PlayerState.move-solo(1);
             }

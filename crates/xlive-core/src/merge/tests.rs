@@ -4,7 +4,7 @@ use super::*;
 use crate::fixtures::SessionFixture;
 use crate::sample::SampleFormat;
 use crate::session::{MAX_MARKERS, Session};
-use crate::split::{self, ChannelSetup, MAX_CHANNELS, SplitSettings};
+use crate::split::{self, ChannelSetup, MAX_CHANNELS, SessionJob, SplitSettings};
 use crate::wav::{BLOCK_BYTES, WavSpec, WavWriter};
 
 fn time() -> NaiveDateTime {
@@ -469,7 +469,6 @@ fn splitting_and_merging_gives_back_the_samples_and_markers() {
     channels[2].stereo = true;
     let split_settings = SplitSettings {
         output: tmp.path().join("split"),
-        channels,
         format: SampleFormat::I24,
         number_names: true,
         silence_dbfs: None,
@@ -477,8 +476,12 @@ fn splitting_and_merging_gives_back_the_samples_and_markers() {
         dither: false,
         reaper: false,
     };
+    let job = SessionJob {
+        folder: original.clone(),
+        channels,
+    };
     let report = split::split(
-        std::slice::from_ref(&original),
+        std::slice::from_ref(&job),
         &split_settings,
         &CancelFlag::default(),
         &mut |_| {},

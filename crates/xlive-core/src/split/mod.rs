@@ -33,12 +33,18 @@ const FILE_OVERHEAD: u64 = 8192;
 
 const MARKERS_FILE: &str = "markers.txt";
 
-/// What to write, and where.
+/// A session to split, and which of its channels to write and how.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionJob {
+    pub folder: PathBuf,
+    pub channels: Vec<ChannelSetup>,
+}
+
+/// What to write, and where. The same for every session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SplitSettings {
     /// Each session gets a new folder in here. Created if missing.
     pub output: PathBuf,
-    pub channels: Vec<ChannelSetup>,
     /// Any integer format.
     pub format: SampleFormat,
     /// Start file names with the channel number.
@@ -102,21 +108,25 @@ pub enum SplitError {
     Cancelled,
 }
 
-/// Splits the sessions in `folders`, one after the other.
+/// Splits the sessions, one after the other, each with its own channel setup.
 ///
 /// Returns an error if the job can't start. A session that fails doesn't stop the others: the
 /// report says what happened to each.
 pub fn split(
-    folders: &[PathBuf],
+    sessions: &[SessionJob],
     settings: &SplitSettings,
     cancel: &CancelFlag,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<SplitReport, SplitError> {
     let started = Instant::now();
-    check_output_place(&settings.output, folders)?;
+    let folders: Vec<PathBuf> = sessions.iter().map(|job| job.folder.clone()).collect();
+    check_output_place(&settings.output, &folders)?;
 
     // Opened again here because the card may have changed since the sessions were listed.
-    let jobs: Vec<_> = folders.iter().map(|f| open(f, settings)).collect();
+    let jobs: Vec<_> = sessions
+        .iter()
+        .map(|job| open(&job.folder, &job.channels, settings))
+        .collect();
     let ready = || jobs.iter().flatten();
     if ready().next().is_some() {
         let needed = ready()
@@ -167,10 +177,14 @@ pub fn session_title(log: &SeLog, colon: &str) -> String {
     format!("{time} {}", log.name).trim_end().to_owned()
 }
 
-fn open(folder: &Path, settings: &SplitSettings) -> Result<(Session, Plan), SplitError> {
+fn open(
+    folder: &Path,
+    setup: &[ChannelSetup],
+    settings: &SplitSettings,
+) -> Result<(Session, Plan), SplitError> {
     let session = Session::open(folder)?;
     let channels = session.log.channels;
-    let plan = Plan::new(&settings.channels, channels, settings.number_names);
+    let plan = Plan::new(setup, channels, settings.number_names);
     if plan.outputs.is_empty() {
         return Err(SplitError::NoChannels);
     }

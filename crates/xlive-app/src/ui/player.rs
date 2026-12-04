@@ -317,9 +317,15 @@ fn show_closed(state: &PlayerState<'_>) {
     state.set_markers(ModelRc::default());
 }
 
-/// Loads the session in `folder` and starts playing it.
+/// Loads the session in `folder` and starts playing it from `fraction` (0 to 1) of its length.
 /// `title` is its name and `subtitle` its date and time.
-pub(crate) fn load(app: &Rc<App>, folder: PathBuf, title: SharedString, subtitle: SharedString) {
+pub(crate) fn load(
+    app: &Rc<App>,
+    folder: PathBuf,
+    title: SharedString,
+    subtitle: SharedString,
+    fraction: f32,
+) {
     close(app);
     let generation = app.player.load.get() + 1;
     app.player.load.set(generation);
@@ -333,7 +339,7 @@ pub(crate) fn load(app: &Rc<App>, folder: PathBuf, title: SharedString, subtitle
         on_ui_thread(move |app| match session {
             _ if app.player.load.get() != generation => {}
             Ok(session) => {
-                if let Err(e) = start(app, &session, &title, &subtitle) {
+                if let Err(e) = start(app, &session, &title, &subtitle, fraction) {
                     tracing::warn!(folder = %folder.display(), error = %e, "could not play");
                     close(app);
                     message::inform(app, "Play", &e);
@@ -347,10 +353,17 @@ pub(crate) fn load(app: &Rc<App>, folder: PathBuf, title: SharedString, subtitle
     });
 }
 
-fn start(app: &Rc<App>, session: &Session, title: &str, subtitle: &str) -> Result<(), String> {
+fn start(
+    app: &Rc<App>,
+    session: &Session,
+    title: &str,
+    subtitle: &str,
+    fraction: f32,
+) -> Result<(), String> {
     let Some(ui) = app.ui() else { return Ok(()) };
     let log = &session.log;
-    let sources = playback::sources(&app.split.channel_setup(), log.channels);
+    let setup = app.split.setup_of(&session.folder);
+    let sources = playback::sources(&setup, log.channels);
     *app.player.sources.borrow_mut() = sources;
     show_sources(app, &ui, 0);
     let mix = chosen_mix(app, log.channels);
@@ -442,6 +455,10 @@ fn start(app: &Rc<App>, session: &Session, title: &str, subtitle: &str) -> Resul
             }
         });
     if let Some(playing) = &*app.player.playing.borrow() {
+        let start = (f64::from(fraction.clamp(0.0, 1.0)) * playing.frames as f64) as u64;
+        if start > 0 {
+            playing.seek(start);
+        }
         playing.set_playing(true);
     }
     refresh(app);
@@ -507,15 +524,21 @@ pub(crate) fn show_session_index(app: &App) {
     ui.global::<PlayerState>().set_session_index(index);
 }
 
-/// The channel table changed: offers its pairs and names, and plays its ticked channels if they are
-/// chosen.
+/// The channel table, or the recording it shows, changed: offers the pairs and names of the loaded
+/// session, and plays its ticked channels if they are chosen.
 pub(crate) fn channels_changed(app: &App) {
-    let Some(channels) = app.player.playing.borrow().as_ref().map(|p| p.channels) else {
+    let loaded = app
+        .player
+        .playing
+        .borrow()
+        .as_ref()
+        .map(|p| (p.folder.clone(), p.channels));
+    let Some((folder, channels)) = loaded else {
         return;
     };
     let Some(ui) = app.ui() else { return };
     let chosen = chosen_source(app).map(|source| source.channels[0]);
-    let sources = playback::sources(&app.split.channel_setup(), channels);
+    let sources = playback::sources(&app.split.setup_of(&folder), channels);
     let index = chosen
         .and_then(|first| sources.iter().position(|s| s.channels[0] == first))
         .map_or(0, |index| index + 1);

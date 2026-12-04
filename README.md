@@ -54,19 +54,25 @@ The exe isn't signed, so Windows SmartScreen may say "Windows protected your PC"
 **Change folder** (Ctrl+O) at the top chooses the `X_LIVE` folder of the SD card (or a copy of it),
 or a single recording. Then the tab has three steps, side by side:
 
-1. **Pick recordings**: tick the recordings to split. They are grouped by day, with the time, length
-   and channel count of each; ones without a name on the console say **Untitled recording**.
-2. **Name your channels**: type a name for each channel, or click a **Quick name** (Vocal, Keys,
-   Kick, ...) to fill the highlighted channel and move on to the next. The pill between two
-   channels, such as **Link 3 + 4 as stereo**, makes one stereo file of them; it then says
-   **Stereo pair**, and a click splits them again. **Save as preset** keeps the channel setup, and
-   the last setup comes back when the app starts.
+1. **Pick recordings**: click a recording to open its channels in step 2, and tick the recordings to
+   split. They are grouped by day, with the time, length and channel count of each; ones without a
+   name on the console say **Untitled recording**.
+2. **Name your channels** of the open recording: type a name for each channel, or click a **Quick
+   name** (Vocal, Keys, Kick, ...) to fill the highlighted channel and move on to the next. The
+   chain next to an odd channel's number links it with the next channel as one stereo file; the
+   next row then says **Right side of 03**, and another click on the chain splits them again.
+   **Save as preset** keeps the channel setup, to use on other recordings.
 3. **Export**: choose the folder to save to, the file quality (8, 16, 24 or 32-bit) and the options,
    then press **Split** (Ctrl+Enter). **You'll get** says how many folders and files the split
    makes.
 
-The channel table shows a waveform and the peak level of each channel of one recording: the one in
-the player, or else the first ticked one. The line under the step's title says which. Seeing which
+Each recording has its own channel setup: which channels to split, their names and the stereo
+pairs. A recording starts with every channel ticked and no names, and is split with its own setup.
+The setups are kept in the settings, by the recording's folder, so they are still there when the app
+starts again, also if the card is read from another drive.
+
+The channel table shows a waveform and the peak level of each channel of the open recording; the
+line under the step's title says which one it is. Seeing which
 channel holds the kick, the talking or nothing makes naming them quicker. Each row's waveform is
 scaled to its own loudest moment (raised by at most 30 dB, so a channel with nothing on it stays a
 flat line); the level beside it gives the real level. When the table is too narrow, the rows hide
@@ -77,8 +83,8 @@ long one: from a disk it takes well under a second. The outline shows at once an
 Playing a recording raises the levels to what was heard, so the real peak can be higher than shown;
 the note under the table says so. With **Skip silent channels** on, channels below the threshold
 leave the table for a box that lists them, **N silent channels will be skipped**, and the split
-leaves them out; **Show them** brings them back into the table. Channels that none of the ticked
-recordings has are hidden, and the split ignores them.
+leaves them out; **Show them** brings them back into the table. Channels the recording doesn't
+have are hidden, and the split ignores them.
 
 Each session gets its own new folder, named by date, time and session name. Existing files are never
 overwritten. Cancelling keeps the sessions that are finished and removes the unfinished one.
@@ -102,11 +108,12 @@ only function that writes to the recordings, and it asks first.
 
 ## Listening
 
-The round play button next to a recording loads it into the player bar at the bottom of the window
-and starts playing it through the default Windows sound output; on the recording that is loaded it
-pauses and plays. The bar has play and pause, back and forward 10 s, the recording's name and date,
-**Listen to**, a volume slider, a close button, and a seek bar that is a waveform of the whole
-recording:
+The round play button next to a recording opens it in step 2, loads it into the player bar at the
+bottom of the window and starts playing it through the default Windows sound output; on the
+recording that is loaded it pauses and plays. Opening another recording to name its channels doesn't
+stop the one playing. The bar has play and pause, back and forward 10 s, stop (which goes back to
+the start), the recording's name and date, **Listen to**, a volume slider, a close button, and a
+seek bar that is a waveform of the whole recording:
 
 - It shows all channels together, whatever is soloed, with the part already played in amber and the
   recording's markers as blue lines.
@@ -116,10 +123,11 @@ recording:
 - After a click (or Tab), **Left** and **Right** move 5 s, and **Home** and **End** go to the start
   and the end.
 
-While a recording plays, the waveforms in the channel rows show the played part too, and a click on
-one also jumps there, without changing the solo.
+While step 2 shows the recording that is playing, the waveforms in the channel rows show the played
+part too, and a click on one also jumps there, without changing the solo. On another recording, a
+click on a channel's waveform loads that recording and plays it from there.
 
-While a recording is loaded, each channel row has a solo button (headphones): it plays only that
+While step 2 shows the loaded recording, each channel row has a solo button (headphones): it plays only that
 channel (or pair), and clicking it again goes back to the ticked channels. **Up** and **Down** move
 the solo to the next channel, so you can click down the table and name the channels as you hear
 them. **Listen to** offers the same choice as a list: the channels ticked in the channel table (the default),
@@ -190,13 +198,42 @@ detail.
 You need Windows, [Rust](https://rustup.rs) and the Visual Studio C++ build tools. rustup installs
 the toolchain named in `rust-toolchain.toml`.
 
-```powershell
-cargo run                # debug build, also logs to the console
-cargo build --release    # target\release\xlive-rust.exe
-```
+### Quick start
 
-With [mise](https://mise.jdx.dev), `mise run ci` runs the same checks as CI. Pushing a tag such as
-`v0.1.0` that matches the version in `Cargo.toml` builds the exe and attaches it to a GitHub release
+Run these in PowerShell from the repository's folder:
+
+1. Build and start the app (debug build, also logs to the console):
+
+   ```powershell
+   cargo run
+   ```
+
+2. Run the tests:
+
+   ```powershell
+   cargo test --workspace --locked
+   ```
+
+3. Check formatting and lints, as CI does:
+
+   ```powershell
+   cargo fmt --all -- --check
+   cargo clippy --workspace --all-targets --locked -- -D warnings
+   ```
+
+4. Build the release exe (`target\release\xlive-rust.exe`):
+
+   ```powershell
+   cargo build --workspace --release --locked
+   ```
+
+`cargo fmt --all` fixes the formatting. With [mise](https://mise.jdx.dev) the same commands are
+tasks: `mise run test` (step 2), `mise run lint` (step 3), `mise run fmt` (fixes the formatting),
+and `mise run ci` (steps 2 to 4, the same checks as CI).
+
+### Releases and console tests
+
+Pushing a tag such as `v0.1.0` that matches the version in `Cargo.toml` builds the exe and attaches it to a GitHub release
 (`.github/workflows/release.yml`).
 
 Some tests are skipped by default because they need console recordings or the C tools' output. They
