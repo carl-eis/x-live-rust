@@ -496,6 +496,10 @@ component RowWave inherits Rectangle {
     // The recording is in the player.
     in property <bool> playable;
 
+    // A fixed size to start from, not the image's: the images are drawn at the size the layout
+    // gives, so taking theirs would move the layout each time they are drawn.
+    min-width: 0px;
+    preferred-width: 120px;
     height: 28px;
     accessible-role: image;
     accessible-label: "Waveform of channel " + root.number;
