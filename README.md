@@ -33,11 +33,11 @@ has the design, the X-Live file format, and what has and hasn't been checked; th
 | 3 | Split tab, presets, session renaming | Built |
 | 4 | Channel names from scene files | Built; not yet tried with a scene from a console |
 | 5 | Merge | Built; not yet tried on a console |
-| 6 | Console checks and release | Released (latest v0.4.0); console checks to do |
+| 6 | Console checks and release | Released (latest v0.5.0); console checks to do |
 | 7 | Playback on the Split tab | Built; in v0.2.0 |
 | 8 | Workflow: levels, solo, shortcuts, dither, REAPER projects | Built; in v0.3.0 |
 | 9 | Waveform seek bar and a waveform in each channel row | Built; in v0.4.0 |
-| 10 | New design: three steps, a dark theme with an amber accent | Built |
+| 10 | New design: three steps, a dark theme with an amber accent | Built; in v0.5.0 |
 
 ## Download
 

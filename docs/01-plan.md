@@ -2,8 +2,8 @@
 
 ## 0. Progress
 
-As of 2026-12-04. Phases 0 to 9 are merged to `master`; Phase 10 is on `feat/new-design`.
-The latest release is v0.4.0.
+As of 2026-12-04. Phases 0 to 10 are merged to `master`.
+The latest release is v0.5.0.
 
 | Phase | State |
 |---|---|
@@ -17,7 +17,7 @@ The latest release is v0.4.0.
 | 7. Playback | **Built and checked locally**, on a 48 kHz sound output only. Merged (PR #5) and **released in v0.2.0** on 2026-12-03, with merge still marked untested. |
 | 8. Workflow | **Built and checked locally**, except opening a project in REAPER and listening to dither. Merged (PR #6) and **released in v0.3.0** on 2026-12-04, with merge still marked untested. |
 | 9. Waveforms | **Built and checked locally**, except from an SD card and with a screen reader. Planned in `05-waveform-seek-bar.md`. Merged (PR #7) and **released in v0.4.0** on 2026-12-04, with merge still marked untested. |
-| 10. New design | **Built and checked locally**, except with a screen reader and Windows' own 150 % setting. From `designs/X-Live Rust — friendlier UI.pdf`. Not merged yet. |
+| 10. New design | **Built and checked locally**, except with a screen reader and Windows' own 150 % setting. From `designs/X-Live Rust — friendlier UI.pdf`. Merged (PR #8) and **released in v0.5.0** on 2026-12-04, with merge still marked untested. |
 
 **Phase 0, checked:** format, clippy, the one test (logging) and the release build pass. The release
 exe opens its window; both tabs, About and Quit work; it writes its log file. The exe is 14.5 MB, and
@@ -326,6 +326,9 @@ waveforms keep their drawing (§4 of `05`) and only take the new colours.
   design; **Show them** put the silent rows back; a split of one recording wrote its 6 files and
   skipped the 10 silent channels; on the Merge tab, six files went in through the file dialog, and
   dragging the last one's handle to the top made it channel 1; the Help menu opened.
+
+**Phase 10, released:** `v0.5.0` (2026-12-04), at the merge of PR #8. You again chose to release
+before any console check, so the release notes say that merged sessions are untested on a console.
 
 **Phase 10, not checked:** Narrator, Windows' own 150 % setting, and the window at its smallest
 size (1040 × 640) beyond a look: the Export options scroll there.
