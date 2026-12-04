@@ -101,6 +101,8 @@ export component MainWindow inherits Window {
     property <bool> dialog-open: SummaryDialog.open || NameDialog.open || MessageDialog.open;
 
     title: "X-Live Rust";
+    // The title bar and taskbar icon; the exe's own icon is res/app.ico (build.rs).
+    icon: @image-url("../res/app.png");
     background: Theme.window;
     default-font-size: 13px;
     preferred-width: 1240px;

@@ -1,0 +1,7 @@
+<!-- The app's logo, as drawn in the header (ui/app.slint): a 32 px amber box with radius 8 and the
+     `Icons.logo` path (ui/common.slint) at 20 px. Source of app.ico and app.png. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <rect width="32" height="32" rx="8" fill="#f5a524"/>
+  <path transform="translate(6 6) scale(0.8333333)" d="M5 10v4 M8.5 7v10 M12 4v16 M15.5 8v8 M19 10v4"
+        fill="none" stroke="#19160f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
