@@ -2,8 +2,8 @@
 
 ## 0. Progress
 
-As of 2026-12-04. Phases 0 to 8 are merged to `master`; Phase 9 is on the `feat/waveforms` branch.
-The latest release is v0.3.0.
+As of 2026-12-04. Phases 0 to 9 are merged to `master`.
+The latest release is v0.4.0.
 
 | Phase | State |
 |---|---|
@@ -16,7 +16,7 @@ The latest release is v0.3.0.
 | 6. Console checks and release | **v0.1.0 released** on 2026-12-03, with merge marked untested. **Not done:** every console check (`02-console-checks.md`). |
 | 7. Playback | **Built and checked locally**, on a 48 kHz sound output only. Merged (PR #5) and **released in v0.2.0** on 2026-12-03, with merge still marked untested. |
 | 8. Workflow | **Built and checked locally**, except opening a project in REAPER and listening to dither. Merged (PR #6) and **released in v0.3.0** on 2026-12-04, with merge still marked untested. |
-| 9. Waveforms | **Built and checked locally**, except from an SD card and with a screen reader. Planned in `05-waveform-seek-bar.md`. Not merged yet. |
+| 9. Waveforms | **Built and checked locally**, except from an SD card and with a screen reader. Planned in `05-waveform-seek-bar.md`. Merged (PR #7) and **released in v0.4.0** on 2026-12-04, with merge still marked untested. |
 
 **Phase 0, checked:** format, clippy, the one test (logging) and the release build pass. The release
 exe opens its window; both tabs, About and Quit work; it writes its log file. The exe is 14.5 MB, and
@@ -271,6 +271,9 @@ seek bar, the row waveforms and the level meters.
   (12.000 s), one 15 px away didn't. The rows hid their waveforms at 800 × 560 and showed them at
   1280 and 1600 wide. Resizing didn't scan again (one log line per session). Also at 150 %
   (`SLINT_SCALE_FACTOR`) with the software renderer, and with the light Fluent style.
+
+**Phase 9, released:** `v0.4.0` (2026-12-04), at the merge of PR #7. You again chose to release
+before any console check, so the release notes say that merged sessions are untested on a console.
 
 **Phase 9, not checked:** the scan from an SD card or card reader (§8 of `05` has the fallback if
 it is slow), comparing the waveforms with a DAW (the numeric comparison above stands in for it),
