@@ -5,7 +5,8 @@
 As of 2026-12-04. Phases 0 to 10 are merged to `master`.
 The latest release is v0.6.0 (2026-12-04): PRs #9 and #10, a channel setup per recording, a stereo
 chain button, a stop button in the player, and row waveforms drawn off the UI thread. Merge is still
-marked untested on a console.
+marked untested on a console. Since then, a fix keeps the lists and the Export options at the top
+of their panels in a tall window (Phase 10, fixed after v0.6.0).
 
 | Phase | State |
 |---|---|
@@ -334,6 +335,16 @@ before any console check, so the release notes say that merged sessions are unte
 
 **Phase 10, not checked:** Narrator, Windows' own 150 % setting, and the window at its smallest
 size (1040 × 640) beyond a look: the Export options scroll there.
+
+**Phase 10, fixed after v0.6.0:** in a window taller than the lists (maximised on a 1440 px screen,
+say), the recording cards, the channel list and the Export options were spread out over their
+panel's height: the cards drifted apart, the silent-channels box grew to fill the rest of step 2,
+and the Export options moved far apart
+([before](images/split-maximised-before.png)). Each list in a `ScrollView` is now a `VerticalLayout`
+with `alignment: start`, so it keeps its own height at the top of the panel and the spare space
+stays below it ([after](images/split-maximised.png)). The Merge tab's file list got the same fix.
+Checked maximised at 2560 × 1440, master against the fix, on the example recordings with a demo
+config. The Merge tab's list was not looked at with files in it.
 
 **Phase 10, choices made:**
 - 8-bit stays as a fourth segment of **File quality**, though the design shows three: dither still

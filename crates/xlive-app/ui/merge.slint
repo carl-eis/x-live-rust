@@ -282,6 +282,8 @@ component FilesPanel inherits Panel {
 
             ScrollView {
                 VerticalLayout {
+                    // Keep the files at the top when they don't fill the list.
+                    alignment: start;
                     padding-right: 10px;
                     spacing: Rows.gap;
                     for row[index] in MergeState.files: FileLine {

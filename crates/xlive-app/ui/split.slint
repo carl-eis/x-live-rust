@@ -267,6 +267,9 @@ component SessionPanel inherits Panel {
 
             ScrollView {
                 VerticalLayout {
+                    // Keep the cards at the top when the list is shorter than the panel,
+                    // rather than spreading them out over its height.
+                    alignment: start;
                     padding-right: 10px;
                     for row[index] in SplitState.sessions: VerticalLayout {
                         padding-bottom: 8px;
@@ -797,6 +800,8 @@ component ChannelPanel inherits Panel {
         scroll := ScrollView {
             vertical-stretch: 1;
             content := VerticalLayout {
+                // Keep the rows at the top when they don't fill the panel.
+                alignment: start;
                 padding-right: 10px;
                 for row[index] in SplitState.channels: VerticalLayout {
                     if root.shown(index): VerticalLayout {
@@ -1050,6 +1055,8 @@ component ExportPanel inherits Panel {
         ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
+                // Keep the options at the top when they don't fill the panel.
+                alignment: start;
                 padding-right: 6px;
                 spacing: 12px;
                 VerticalLayout {
