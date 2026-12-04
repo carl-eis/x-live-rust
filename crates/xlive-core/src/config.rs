@@ -1,5 +1,6 @@
 //! Settings and presets, kept in `config.json`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -49,10 +50,13 @@ pub struct SplitConfig {
     pub dither: bool,
     /// Write a REAPER project for each session.
     pub reaper: bool,
-    /// Always [`MAX_CHANNELS`] entries after loading.
-    pub channels: Vec<ChannelSetup>,
-    /// Name of the chosen preset, or empty.
-    pub preset: String,
+    /// The channel setup of each recording that has one, by the name of its folder (such as
+    /// `4B3A1C2D`, which the card gives each recording). Always [`MAX_CHANNELS`] entries each
+    /// after loading. A recording without one starts with [`ChannelSetup::default`] for every
+    /// channel.
+    pub recordings: BTreeMap<String, Vec<ChannelSetup>>,
+    /// The folder name of the recording whose channels were shown last, or empty.
+    pub open_recording: String,
 }
 
 impl Default for SplitConfig {
@@ -67,8 +71,8 @@ impl Default for SplitConfig {
             markers: true,
             dither: true,
             reaper: false,
-            channels: vec![ChannelSetup::default(); MAX_CHANNELS],
-            preset: String::new(),
+            recordings: BTreeMap::new(),
+            open_recording: String::new(),
         }
     }
 }
@@ -117,7 +121,7 @@ impl Config {
             split.bits = SplitConfig::default().bits;
         }
         let presets = self.presets.iter_mut().map(|p| &mut p.channels);
-        for channels in presets.chain([&mut split.channels]) {
+        for channels in presets.chain(split.recordings.values_mut()) {
             channels.resize_with(MAX_CHANNELS, ChannelSetup::default);
         }
     }
@@ -255,9 +259,14 @@ mod tests {
 
         config.split.output = r"E:\Multitracks".to_owned();
         config.merge.output = r"F:\X_LIVE".to_owned();
-        config.split.channels[4].stereo = true;
-        config.split.channels[4].name = "Keys".to_owned();
-        let channels = config.split.channels.clone();
+        let mut channels = vec![ChannelSetup::default(); MAX_CHANNELS];
+        channels[4].stereo = true;
+        channels[4].name = "Keys".to_owned();
+        config
+            .split
+            .recordings
+            .insert("5D094B71".to_owned(), channels.clone());
+        config.split.open_recording = "5D094B71".to_owned();
         config.set_preset("sunday", channels);
         config.set_preset("Band", Vec::new());
         config.set_preset("Band", vec![ChannelSetup::default(); MAX_CHANNELS]);
@@ -279,14 +288,15 @@ mod tests {
         let (_dir, store) = store();
         write(
             &store,
-            r#"{ "split": { "bits": 12, "channels": [{ "name": "Kick" }] } }"#,
+            r#"{ "split": { "bits": 12, "recordings": { "5D094B71": [{ "name": "Kick" }] } } }"#,
         );
         let split = store.load().unwrap().split;
-        assert_eq!((split.bits, split.channels.len()), (24, MAX_CHANNELS));
+        let channels = &split.recordings["5D094B71"];
+        assert_eq!((split.bits, channels.len()), (24, MAX_CHANNELS));
         // Settings from before dither existed get the default.
         assert!(split.dither && !split.reaper);
-        assert_eq!(split.channels[0].name, "Kick");
-        assert!(split.channels[0].extract);
+        assert_eq!(channels[0].name, "Kick");
+        assert!(channels[0].extract);
     }
 
     #[test]

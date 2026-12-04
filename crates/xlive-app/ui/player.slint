@@ -430,6 +430,21 @@ export component PlayerBar inherits Rectangle {
 
             VerticalLayout {
                 alignment: center;
+                RoundButton {
+                    icon: Icons.stop;
+                    size: 34px;
+                    accessible-label: "Stop";
+                    clicked => {
+                        PlayerState.stop();
+                    }
+                    Tooltip {
+                        text: @markdown("Stop, and go back to the start");
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
                 width: 160px;
                 Text {
                     text: PlayerState.title;

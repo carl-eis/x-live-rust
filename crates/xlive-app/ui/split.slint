@@ -48,6 +48,12 @@ export global SplitState {
     in property <string> found-text;
     in property <int> selected-count;
     in property <int> usable-count;
+    // The row of the recording whose channels the table shows, or -1.
+    in property <int> open-index: -1;
+    // The table shows the recording in the player, so solo and seeking work on its rows.
+    out property <bool> open-is-loaded: PlayerState.loaded && SplitState.open-index >= 0
+        && SplitState.open-index == PlayerState.session-index;
+    // The channel setup of the open recording.
     in property <[ChannelRow]> channels;
     // The first one is "No preset": changing a model always selects an entry.
     in property <[string]> presets;
@@ -65,7 +71,7 @@ export global SplitState {
     in-out property <bool> markers;
     in-out property <bool> dither;
     in-out property <bool> reaper;
-    // The session the levels in the channel table come from, and why that one.
+    // The open recording's name, and ", which is playing" if it is in the player.
     in property <string> levels-name;
     in property <string> levels-reason;
     // Such as "6 channels with sound".
@@ -90,6 +96,10 @@ export global SplitState {
     // A session was ticked or unticked.
     callback sessions-changed();
     callback rename(int);
+    // Shows the channels of the session in this row.
+    callback open-session(int);
+    // Plays the open recording from this fraction (0 to 1) of its length.
+    callback play-from(float);
     callback select-channels(bool);
     // A channel's "extract" or name changed.
     callback channels-changed();
@@ -207,7 +217,7 @@ component SessionPanel inherits Panel {
         StepHeader {
             step: 1;
             title: "Pick recordings";
-            subtitle: "Tick the songs you want as separate tracks";
+            subtitle: "Click one to name its channels; tick the ones to split";
         }
 
         HorizontalLayout {
@@ -268,19 +278,29 @@ component SessionPanel inherits Panel {
                         }
                         card := Rectangle {
                         property <bool> loaded: index == PlayerState.session-index;
+                        property <bool> open: index == SplitState.open-index;
 
                         height: 54px;
                         border-radius: Theme.radius;
-                        background: card.loaded ? Theme.accent-tint : touch.has-hover ? Theme.card-hover : Theme.card;
+                        background: card.open ? Theme.accent-tint : touch.has-hover && row.usable ? Theme.card-hover : Theme.card;
                         border-width: 1px;
-                        border-color: card.loaded ? Theme.accent : Theme.card;
+                        border-color: card.open ? Theme.accent : Theme.card;
+                        accessible-role: list-item;
+                        accessible-label: row.title;
+                        accessible-item-selectable: row.usable;
+                        accessible-item-selected: card.open;
+                        accessible-action-default => {
+                            if (row.usable) {
+                                SplitState.open-session(index);
+                            }
+                        }
 
-                        // A click on the card ticks it, like a click on the tick box.
+                        // A click on the card shows its channels in step 2.
                         touch := TouchArea {
                             enabled: row.usable;
+                            mouse-cursor: pointer;
                             clicked => {
-                                row.selected = !row.selected;
-                                SplitState.sessions-changed();
+                                SplitState.open-session(index);
                             }
                         }
 
@@ -461,15 +481,17 @@ component SoloButton inherits Rectangle {
     Tooltip {
         text: root.enabled
             ? @markdown("Solo: listen to this channel alone. Up and Down move the solo")
-            : @markdown("Play a recording to solo its channels");
+            : @markdown("Play this recording to solo its channels");
     }
 }
 
-// The waveform of one channel in its row. While a session plays, it shows the played part and seeks
-// on a click; it never takes the focus, the seek bar is the keyboard's way to seek.
+// The waveform of one channel in its row. While its recording is in the player, it shows the played
+// part and seeks on a click; otherwise a click plays the recording from there. It never takes the
+// focus: the seek bar is the keyboard's way to seek.
 component RowWave inherits Rectangle {
     in property <int> number;
     in property <image> wave;
+    // The recording is in the player.
     in property <bool> playable;
 
     height: 28px;
@@ -494,55 +516,52 @@ component RowWave inherits Rectangle {
         active: root.playable;
     }
 
+    if !root.playable: TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            SplitState.play-from(clamp(self.mouse-x / root.width, 0, 1));
+        }
+    }
+
     Tooltip {
-        text: root.playable ? @markdown("Click to play from here") : @markdown("Play a recording to seek");
+        text: root.playable ? @markdown("Click to play from here") : @markdown("Click to play this recording from here");
     }
 }
 
-// The pill between two channels that pairs them as one stereo file.
-component LinkPill inherits Rectangle {
+// The chain after an odd channel's number: pairs it with the next channel as one stereo file, or
+// splits the pair again.
+component ChainButton inherits Rectangle {
     in property <int> number;
     in property <bool> on;
+    in property <bool> enabled;
     callback clicked();
 
-    height: 22px;
-    width: pill.preferred-width;
-    border-radius: 11px;
-    background: root.on ? Theme.accent.transparentize(0.88) : touch.has-hover ? Theme.card-hover : Theme.window;
-    border-width: 1px;
-    border-color: root.on ? Theme.accent : Theme.line-strong;
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    background: root.on ? Theme.accent.transparentize(0.85) : touch.has-hover && root.enabled ? Theme.card-hover : transparent;
+    border-width: root.on ? 1px : 0px;
+    border-color: Theme.accent;
+    opacity: root.enabled ? 1 : 0.4;
     accessible-role: button;
-    accessible-label: "Stereo, channel " + root.number + " with next";
+    accessible-label: "Link channel " + root.number + " with " + (root.number + 1) + " as stereo";
     accessible-checkable: true;
     accessible-checked: root.on;
+    accessible-enabled: root.enabled;
     accessible-action-default => {
-        root.clicked();
+        if (root.enabled) {
+            root.clicked();
+        }
     }
 
-    pill := HorizontalLayout {
-        padding-left: 9px;
-        padding-right: 10px;
-        spacing: 5px;
-        VerticalLayout {
-            alignment: center;
-            Icon {
-                icon: Icons.link;
-                size: 11px;
-                color: root.on ? Theme.accent : Theme.muted;
-            }
-        }
-
-        Text {
-            text: root.on ? "Stereo pair" : "Link " + root.number + " + " + (root.number + 1) + " as stereo";
-            color: root.on ? Theme.accent : Theme.muted;
-            font-size: 11px;
-            font-weight: root.on ? 600 : 400;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
+    Icon {
+        icon: Icons.link;
+        size: 14px;
+        color: root.on ? Theme.accent : Theme.muted;
     }
 
     touch := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => {
             root.clicked();
@@ -550,7 +569,9 @@ component LinkPill inherits Rectangle {
     }
 
     Tooltip {
-        text: root.on ? @markdown("One stereo file of the two channels. Click to split them again") : @markdown("Make one stereo file of the two channels");
+        text: !root.enabled ? @markdown("Tick the channel to link it with the next one")
+            : root.on ? @markdown("Linked with the next channel as one stereo file. Click to split them again")
+            : @markdown("Link with the next channel as one stereo file");
     }
 }
 
@@ -618,7 +639,7 @@ component ChannelPanel inherits Panel {
             title: "Name your channels";
             if SplitState.levels-name != "": HorizontalLayout {
                 Muted {
-                    text: "Waveforms and levels are from ";
+                    text: "Channels of ";
                 }
 
                 Text {
@@ -632,12 +653,12 @@ component ChannelPanel inherits Panel {
 
                 Muted {
                     horizontal-stretch: 1;
-                    text: ", " + SplitState.levels-reason;
+                    text: SplitState.levels-reason;
                     overflow: elide;
                 }
             }
             if SplitState.levels-name == "": Muted {
-                text: "Tick a recording to see its waveforms and levels";
+                text: "Click a recording to name its channels";
             }
         }
 
@@ -780,13 +801,32 @@ component ChannelPanel inherits Panel {
                                 }
                             }
 
-                            VerticalLayout {
-                                alignment: center;
-                                Chip {
-                                    text: Format.two(row.number);
-                                    font-size: 12px;
-                                    height: 28px;
-                                    min-width: 32px;
+                            HorizontalLayout {
+                                spacing: 2px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Chip {
+                                        text: Format.two(row.number);
+                                        font-size: 12px;
+                                        height: 28px;
+                                        min-width: 32px;
+                                    }
+                                }
+
+                                // Room for the chain on every row, so the names line up.
+                                VerticalLayout {
+                                    alignment: center;
+                                    width: 26px;
+                                    if !row.right-side && (mod(row.number, 2) == 1 || row.stereo)
+                                        && index + 1 < SplitState.channels.length
+                                        && SplitState.channels[index + 1].recorded: ChainButton {
+                                        number: row.number;
+                                        enabled: row.extract;
+                                        on: row.stereo && row.extract;
+                                        clicked => {
+                                            SplitState.set-stereo(row.number, !self.on);
+                                        }
+                                    }
                                 }
                             }
 
@@ -828,7 +868,7 @@ component ChannelPanel inherits Panel {
                                 RowWave {
                                     number: row.number;
                                     wave: SplitState.waves[row.number - 1];
-                                    playable: PlayerState.loaded && row.number <= PlayerState.channels;
+                                    playable: SplitState.open-is-loaded && row.number <= PlayerState.channels;
                                 }
                             }
 
@@ -846,10 +886,10 @@ component ChannelPanel inherits Panel {
                                     number: row.number;
                                     // Hidden on the right side of a pair: the left one solos both.
                                     opacity: row.right-side ? 0 : self.enabled ? 1 : 0.4;
-                                    enabled: PlayerState.loaded && !row.right-side
+                                    enabled: SplitState.open-is-loaded && !row.right-side
                                         && row.number <= PlayerState.channels;
-                                    on: PlayerState.solo == row.number
-                                        || (row.right-side && PlayerState.solo == row.number - 1);
+                                    on: SplitState.open-is-loaded && (PlayerState.solo == row.number
+                                        || (row.right-side && PlayerState.solo == row.number - 1));
                                     clicked => {
                                         PlayerState.solo-channel(row.number);
                                     }
@@ -863,20 +903,6 @@ component ChannelPanel inherits Panel {
                             border-width: 1px;
                             border-color: Theme.accent.transparentize(0.5);
                         }
-                        }
-                    }
-                    // Between this row and the next: pair them as stereo.
-                    if root.shown(index) && root.shown(index + 1) && !row.right-side && row.extract
-                        && (mod(row.number, 2) == 1 || row.stereo): HorizontalLayout {
-                        padding-left: 52px;
-                        padding-bottom: 8px;
-                        alignment: start;
-                        LinkPill {
-                            number: row.number;
-                            on: row.stereo;
-                            clicked => {
-                                SplitState.set-stereo(row.number, !row.stereo);
-                            }
                         }
                     }
                 }

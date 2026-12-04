@@ -1,6 +1,7 @@
 //! The Split tab: the session list, channel setup, presets, renaming, and running the split.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,9 @@ use xlive_core::config::SplitConfig;
 use xlive_core::sample::SampleFormat;
 use xlive_core::scene::Scene;
 use xlive_core::session::{self, FoundSession, Session, SessionName};
-use xlive_core::split::{self, ChannelSetup, MAX_CHANNELS, SplitError, SplitReport, SplitSettings};
+use xlive_core::split::{
+    self, ChannelSetup, MAX_CHANNELS, SessionJob, SplitError, SplitReport, SplitSettings,
+};
 
 use super::app::{App, on_ui_thread};
 use super::generated::{ChannelRow, MainWindow, PlayerState, SessionRow, SplitState};
@@ -49,7 +52,16 @@ pub(crate) struct SplitTab {
     channel_counts: RefCell<Vec<u16>>,
     /// The date and time of each row in `sessions`, if it is known.
     times: RefCell<Vec<Option<NaiveDateTime>>>,
+    /// The channel setup of the open recording.
     pub(super) channels: Rc<VecModel<ChannelRow>>,
+    /// The recording whose channels the table shows.
+    open: RefCell<Option<PathBuf>>,
+    /// The folder name of the recording to open when it is listed: the one opened last, also
+    /// while the list is read again.
+    wanted: RefCell<String>,
+    /// The channel setup of each recording, by [`recording_key`]. The open recording's is in the
+    /// table instead.
+    setups: RefCell<BTreeMap<String, Vec<ChannelSetup>>>,
     /// Counts scans, so that the result of an outdated one is ignored.
     scan: Cell<u64>,
     /// The user chose the channel quick names go to, by clicking its name field or a quick name.
@@ -107,23 +119,38 @@ impl SplitTab {
         self.folders.borrow().iter().position(|f| f == folder)
     }
 
-    /// The first ticked session that can be split.
-    pub(super) fn first_selected(&self) -> Option<PathBuf> {
-        let folders = self.folders.borrow();
-        let rows = self.sessions.iter().zip(&*folders);
-        rows.filter(|(row, _)| row.selected && row.usable)
-            .map(|(_, folder)| folder.clone())
-            .next()
+    /// The recording whose channels the table shows.
+    pub(super) fn open_recording(&self) -> Option<PathBuf> {
+        self.open.borrow().clone()
     }
 
-    /// The most channels a ticked session has, or 0 if none is ticked.
-    pub(super) fn max_selected_channels(&self) -> usize {
-        let counts = self.channel_counts.borrow();
-        let rows = self.sessions.iter().zip(&*counts);
-        rows.filter(|(row, _)| row.selected && row.usable)
-            .map(|(_, &count)| usize::from(count))
-            .max()
-            .unwrap_or(0)
+    /// Whether the session in `folder` is ticked.
+    pub(super) fn is_selected(&self, folder: &Path) -> bool {
+        let row = self.row_of(folder).and_then(|i| self.sessions.row_data(i));
+        row.is_some_and(|row| row.selected && row.usable)
+    }
+
+    /// The channel setup of the recording in `folder`: the table if it is open.
+    pub(super) fn setup_of(&self, folder: &Path) -> Vec<ChannelSetup> {
+        if self.open.borrow().as_deref() == Some(folder) {
+            return self.channel_setup();
+        }
+        let setups = self.setups.borrow();
+        setups
+            .get(&recording_key(folder))
+            .cloned()
+            .unwrap_or_else(blank_setup)
+    }
+
+    /// Every recording's channel setup that differs from a blank one, the open one's included.
+    fn all_setups(&self) -> BTreeMap<String, Vec<ChannelSetup>> {
+        let mut setups = self.setups.borrow().clone();
+        if let Some(open) = &*self.open.borrow() {
+            setups.insert(recording_key(open), self.channel_setup());
+        }
+        let blank = blank_setup();
+        setups.retain(|_, setup| *setup != blank);
+        setups
     }
 
     /// The session's name, or for one without a name, its date and time.
@@ -153,6 +180,20 @@ impl SplitTab {
             .map(|(_, folder)| folder.clone())
             .collect()
     }
+}
+
+/// What a recording is known by in the settings: its folder's name, which the card makes from the
+/// time it was recorded. It stays the same when the card is read from another drive or copied.
+fn recording_key(folder: &Path) -> String {
+    match folder.file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => folder.display().to_string(),
+    }
+}
+
+/// Every channel ticked, without a name or stereo pairs.
+fn blank_setup() -> Vec<ChannelSetup> {
+    vec![ChannelSetup::default(); MAX_CHANNELS]
 }
 
 /// Fills in the saved settings and wires the callbacks. Called once.
@@ -193,6 +234,21 @@ pub(crate) fn connect(app: &Rc<App>, ui: &MainWindow) {
         levels::refresh(&app);
     });
     on!(on_rename, |app, index| ask_new_name(&app, index));
+    on!(on_open_session, |app, index| {
+        let folder = app.split.folders.borrow().get(index as usize).cloned();
+        if folder.is_some() {
+            open_recording(&app, folder);
+        }
+    });
+    on!(on_play_from, |app, fraction| {
+        let index = app
+            .split
+            .open_recording()
+            .and_then(|f| app.split.row_of(&f));
+        if let Some(index) = index {
+            play(&app, index, fraction);
+        }
+    });
     on!(on_channels_changed, |app| {
         app.split.update_right_sides();
         channels_changed(&app);
@@ -224,21 +280,71 @@ pub(crate) fn connect(app: &Rc<App>, ui: &MainWindow) {
 
     let me = Rc::downgrade(app);
     ui.global::<PlayerState>().on_play_session(move |index| {
-        let Some(app) = me.upgrade() else { return };
-        let index = index as usize;
-        let folder = app.split.folders.borrow().get(index).cloned();
-        if let (Some(folder), Some(row)) = (folder, app.split.sessions.row_data(index)) {
-            let title = match row.name.as_str() {
-                "" => UNTITLED.into(),
-                _ => row.name,
-            };
-            let time = app.split.times.borrow().get(index).copied().flatten();
-            let subtitle = time.map(short_date).unwrap_or_default();
-            player::load(&app, folder, title, subtitle.into());
+        if let Some(app) = me.upgrade() {
+            play(&app, index as usize, 0.0);
         }
     });
 
     scan(app);
+}
+
+/// Opens the session in row `index` and plays it from `fraction` (0 to 1) of its length.
+fn play(app: &Rc<App>, index: usize, fraction: f32) {
+    let folder = app.split.folders.borrow().get(index).cloned();
+    let (Some(folder), Some(row)) = (folder, app.split.sessions.row_data(index)) else {
+        return;
+    };
+    open_recording(app, Some(folder.clone()));
+    let title = match row.name.as_str() {
+        "" => UNTITLED.into(),
+        _ => row.name,
+    };
+    let time = app.split.times.borrow().get(index).copied().flatten();
+    let subtitle = time.map(short_date).unwrap_or_default();
+    player::load(app, folder, title, subtitle.into(), fraction);
+}
+
+/// Shows the channel setup of the recording in `folder` in the table, and keeps the one it showed.
+fn open_recording(app: &App, folder: Option<PathBuf>) {
+    if *app.split.open.borrow() == folder {
+        return;
+    }
+    let table = app.split.channel_setup();
+    let previous = app.split.open.replace(folder.clone());
+    if let Some(previous) = previous {
+        let key = recording_key(&previous);
+        app.split.setups.borrow_mut().insert(key, table);
+    }
+    // From the stored ones: the table is the previous recording's.
+    let setup = match &folder {
+        Some(folder) => {
+            let key = recording_key(folder);
+            let stored = app.split.setups.borrow().get(&key).cloned();
+            *app.split.wanted.borrow_mut() = key;
+            stored.unwrap_or_else(blank_setup)
+        }
+        None => blank_setup(),
+    };
+    app.split.show_channels(&setup);
+    let preset = {
+        let config = app.config.borrow();
+        let same = config.presets.iter().find(|p| p.channels == setup);
+        same.map(|p| p.name.clone()).unwrap_or_default()
+    };
+    show_presets(app, &preset);
+    app.split.name_target_chosen.set(false);
+    show_open_index(app);
+    player::channels_changed(app);
+    levels::refresh(app);
+}
+
+/// Marks the open recording's row in the session list. Called again when the list changes.
+fn show_open_index(app: &App) {
+    let Some(ui) = app.ui() else { return };
+    let open = app.split.open_recording();
+    let index = open.and_then(|folder| app.split.row_of(&folder));
+    ui.global::<SplitState>()
+        .set_open_index(index.map_or(-1, |i| i as i32));
 }
 
 /// The channel table changed: the player and the levels follow it.
@@ -329,17 +435,18 @@ fn restore(app: &App, state: &SplitState<'_>) {
     state.set_markers(split.markers);
     state.set_dither(split.dither);
     state.set_reaper(split.reaper);
-    app.split.show_channels(&split.channels);
-    let preset = split.preset.clone();
+    app.split.setups.replace(split.recordings.clone());
+    app.split.wanted.replace(split.open_recording.clone());
+    // A recording is opened when the list has been read.
+    app.split.show_channels(&blank_setup());
     drop(config);
-    show_presets(app, &preset);
+    show_presets(app, "");
 }
 
 /// Copies the tab's fields into the settings, without saving them.
 pub(crate) fn remember(app: &App, ui: &MainWindow) {
     let state = ui.global::<SplitState>();
     let mut config = app.config.borrow_mut();
-    let preset = chosen_preset(&state).unwrap_or_default();
     config.split = SplitConfig {
         source: state.get_source().trim().to_owned(),
         output: state.get_output().trim().to_owned(),
@@ -354,8 +461,8 @@ pub(crate) fn remember(app: &App, ui: &MainWindow) {
         markers: state.get_markers(),
         dither: state.get_dither(),
         reaper: state.get_reaper(),
-        channels: app.split.channel_setup(),
-        preset,
+        recordings: app.split.all_setups(),
+        open_recording: app.split.wanted.borrow().clone(),
     };
 }
 
@@ -552,6 +659,24 @@ fn show_sessions(app: &App, found: &[FoundSession], empty_text: &str) {
     }
     count_selected(app);
     player::show_session_index(app);
+    // The recording opened last, or else the one playing, or else the first.
+    let open = {
+        let folders = app.split.folders.borrow();
+        let usable = |i: &usize| {
+            app.split
+                .sessions
+                .row_data(*i)
+                .is_some_and(|row| row.usable)
+        };
+        let wanted = app.split.wanted.borrow();
+        let by_key = (0..folders.len()).find(|i| recording_key(&folders[*i]) == *wanted);
+        let playing = player::loaded_folder(app).and_then(|f| app.split.row_of(&f));
+        let first = (0..folders.len()).find(usable);
+        let index = by_key.filter(usable).or(playing).or(first);
+        index.map(|i| folders[i].clone())
+    };
+    open_recording(app, open);
+    show_open_index(app);
     levels::refresh(app);
 }
 
@@ -698,8 +823,15 @@ fn start(app: &Rc<App>) {
         return;
     }
     let state = ui.global::<SplitState>();
-    let settings = match settings(app, &state) {
+    let settings = match settings(&state) {
         Ok(settings) => settings,
+        Err(reason) => {
+            state.set_error(reason.into());
+            return;
+        }
+    };
+    let jobs = match jobs(app) {
+        Ok(jobs) => jobs,
         Err(reason) => {
             state.set_error(reason.into());
             return;
@@ -709,26 +841,21 @@ fn start(app: &Rc<App>) {
     remember(app, &ui);
     app.save_config();
 
-    let folders = app.split.selected_folders();
     let output = settings.output.clone();
     let question = "A split is still running. Stop it and quit? The session being split is \
                     removed from the output folder; finished sessions are kept.";
     app.start_job(
         question,
-        move |cancel, progress| split::split(&folders, &settings, cancel, progress),
+        move |cancel, progress| split::split(&jobs, &settings, cancel, progress),
         move |app, result| finished(app, result, output),
     );
 }
 
 /// The settings from the tab's fields, or what is wrong with them.
-fn settings(app: &App, state: &SplitState<'_>) -> Result<SplitSettings, String> {
+fn settings(state: &SplitState<'_>) -> Result<SplitSettings, String> {
     let output = PathBuf::from(state.get_output().trim());
     if !output.is_absolute() {
         return Err("Choose an output folder.".to_owned());
-    }
-    let channels = app.split.channel_setup();
-    if !channels.iter().any(|channel| channel.extract) {
-        return Err("Choose at least one channel.".to_owned());
     }
     let silence_dbfs = if state.get_skip_silent() {
         let level = parse_dbfs(&state.get_silence());
@@ -739,7 +866,6 @@ fn settings(app: &App, state: &SplitState<'_>) -> Result<SplitSettings, String> 
     let bits = BIT_DEPTHS.get(state.get_bit_depth() as usize);
     Ok(SplitSettings {
         output,
-        channels,
         format: bits
             .and_then(|&bits| SampleFormat::from_bits(bits))
             .ok_or("Choose the number of bits.")?,
@@ -749,6 +875,21 @@ fn settings(app: &App, state: &SplitState<'_>) -> Result<SplitSettings, String> 
         dither: state.get_dither(),
         reaper: state.get_reaper(),
     })
+}
+
+/// Each ticked session with its own channel setup, or which one has no channels to write.
+fn jobs(app: &App) -> Result<Vec<SessionJob>, String> {
+    let folders = app.split.selected_folders();
+    let job = |folder: PathBuf| {
+        let channels = app.split.setup_of(&folder);
+        let count = app.split.channels_of(&folder).unwrap_or(MAX_CHANNELS);
+        if !channels.iter().take(count).any(|channel| channel.extract) {
+            let title = app.split.title_of(&folder);
+            return Err(format!("Tick at least one channel of {title}."));
+        }
+        Ok(SessionJob { folder, channels })
+    };
+    folders.into_iter().map(job).collect()
 }
 
 /// `result` is `None` if the job panicked.
