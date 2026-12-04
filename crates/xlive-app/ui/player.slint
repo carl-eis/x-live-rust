@@ -1,14 +1,15 @@
 // The player bar on the Split tab: listens to the session chosen with its Play button.
 
-import { Button, ComboBox, Palette, Slider } from "std-widgets.slint";
-import { Label } from "common.slint";
+import { Dropdown, Icon, Icons, Muted, RoundButton, Theme } from "common.slint";
 
 export global PlayerState {
     // A session is loaded.
     in property <bool> loaded;
     in property <bool> playing;
-    // The loaded session, or what is happening.
+    // The loaded session's name, or what is happening.
     in property <string> title;
+    // Its date and time, such as "Sun 9 Aug · 09:27".
+    in property <string> subtitle;
     // Its row in the session list, or -1.
     in property <int> session-index: -1;
     // In seconds.
@@ -72,6 +73,7 @@ export component WaveformView inherits Rectangle {
     in property <bool> active;
     // Moves a pick onto a marker near it.
     in property <bool> snapping;
+    in property <length> playhead-width: 1px;
     out property <bool> has-hover: touch.has-hover;
     out property <length> mouse-x: touch.mouse-x;
     callback pressed();
@@ -91,8 +93,8 @@ export component WaveformView inherits Rectangle {
         height: root.height;
         source: root.mask;
         image-fit: fill;
-        colorize: Palette.foreground;
-        opacity: 0.45;
+        colorize: Theme.muted;
+        opacity: 0.6;
         accessible-role: none;
     }
 
@@ -106,7 +108,7 @@ export component WaveformView inherits Rectangle {
             height: root.height;
             source: root.mask;
             image-fit: fill;
-            colorize: Palette.accent-background;
+            colorize: Theme.accent;
             accessible-role: none;
         }
     }
@@ -115,8 +117,8 @@ export component WaveformView inherits Rectangle {
 
     if root.active: Rectangle {
         x: round(root.played / 1phx) * 1phx;
-        width: 1px;
-        background: Palette.foreground;
+        width: root.playhead-width;
+        background: Theme.text;
     }
 
     touch := TouchArea {
@@ -144,11 +146,10 @@ export component WaveformView inherits Rectangle {
 component WaveformSeek inherits Rectangle {
     property <bool> enabled: PlayerState.length > 0;
 
-    height: 64px;
+    height: 48px;
     min-width: 120px;
     horizontal-stretch: 1;
     border-radius: 4px;
-    background: Palette.alternate-background;
     clip: true;
     accessible-role: slider;
     accessible-label: "Position";
@@ -213,6 +214,7 @@ component WaveformSeek inherits Rectangle {
             mask: PlayerState.waveform;
             active: root.enabled;
             snapping: true;
+            playhead-width: 2px;
             pressed => {
                 keys.focus();
             }
@@ -221,7 +223,7 @@ component WaveformSeek inherits Rectangle {
                 // Whole pixels, so the colour isn't spread thin over two.
                 x: round(root.width * clamp(marker / max(PlayerState.length, 0.001), 0, 1) / 1phx) * 1phx;
                 width: 1px;
-                background: #e8a400;
+                background: Theme.marker;
             }
         }
     }
@@ -229,7 +231,7 @@ component WaveformSeek inherits Rectangle {
     if view.has-hover && root.enabled: Rectangle {
         x: round(view.mouse-x / 1phx) * 1phx;
         width: 1px;
-        background: Palette.foreground;
+        background: Theme.text;
         opacity: 0.5;
     }
 
@@ -239,86 +241,171 @@ component WaveformSeek inherits Rectangle {
         width: hover-time.preferred-width + 8px;
         height: hover-time.preferred-height + 2px;
         border-radius: 3px;
-        background: Palette.background.transparentize(0.15);
+        background: Theme.window.transparentize(0.15);
         hover-time := Text {
             text: PlayerState.time(view.at(view.mouse-x));
             font-size: 11px;
-            color: Palette.foreground;
+            color: Theme.text;
             accessible-role: none;
         }
     }
 
-    Rectangle {
-        border-width: keys.has-focus ? 2px : 1px;
+    if keys.has-focus: Rectangle {
+        border-width: 2px;
         border-radius: 4px;
-        border-color: keys.has-focus ? Palette.accent-background : Palette.border;
+        border-color: Theme.accent;
     }
 }
 
+// The volume: an amber bar with a knob. Arrow keys move it by 5.
+component VolumeSlider inherits Rectangle {
+    in-out property <float> value;
+    callback changed();
+
+    width: 90px;
+    height: 20px;
+    accessible-role: slider;
+    accessible-label: "Volume";
+    accessible-value: round(root.value);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: 5;
+    accessible-action-set-value(v) => {
+        if (v.is-float()) {
+            root.set(v.to-float());
+        }
+    }
+    accessible-action-increment => {
+        root.set(root.value + 5);
+    }
+    accessible-action-decrement => {
+        root.set(root.value - 5);
+    }
+    forward-focus: keys;
+
+    function set(value: float) {
+        root.value = clamp(value, 0, 100);
+        root.changed();
+    }
+
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.line-strong;
+    }
+
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: parent.width * root.value / 100;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) * root.value / 100;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: Theme.text;
+        border-width: keys.has-focus ? 2px : 0px;
+        border-color: Theme.accent;
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) {
+                root.set(root.value - 5);
+                return accept;
+            }
+            if (event.text == Key.RightArrow) {
+                root.set(root.value + 5);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                keys.focus();
+                root.set(self.mouse-x / root.width * 100);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.set(self.mouse-x / root.width * 100);
+            }
+        }
+    }
+}
+
+// The player bar at the bottom of the Split tab.
 export component PlayerBar inherits Rectangle {
-    border-width: 1px;
-    border-color: Palette.border;
-    border-radius: 4px;
+    background: Theme.header;
+
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.line;
+    }
 
     VerticalLayout {
         // Until a session is loaded the bar is one line, so the lists above get the room.
         if !PlayerState.loaded: HorizontalLayout {
-            padding: 8px;
-            Label {
-                text: PlayerState.title != "" ? PlayerState.title : "Press Play next to a session to listen to it.";
-                opacity: PlayerState.title != "" ? 1 : 0.7;
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 14px;
+            padding-bottom: 14px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    icon: Icons.play;
+                    filled: true;
+                    size: 14px;
+                    color: Theme.faint;
+                }
+            }
+
+            Text {
+                text: PlayerState.title != "" ? PlayerState.title : "Press play next to a recording to listen to it.";
+                color: PlayerState.title != "" ? Theme.text : Theme.muted;
+                vertical-alignment: center;
                 overflow: elide;
             }
         }
 
-        if PlayerState.loaded: VerticalLayout {
-            padding: 8px;
-            spacing: 6px;
-            HorizontalLayout {
-                spacing: 8px;
-                Label {
-                    horizontal-stretch: 1;
-                    text: PlayerState.title;
-                    font-weight: 600;
-                    overflow: elide;
-                }
-
-                Label {
-                    text: "Listen";
-                }
-
-                ComboBox {
-                    width: 190px;
-                    accessible-label: "Channels to listen to";
-                    model: PlayerState.listen;
-                    current-index <=> PlayerState.listen-index;
-                    selected => {
-                        PlayerState.listen-changed();
-                    }
-                }
-
-                Label {
-                    text: "Volume";
-                }
-
-                Slider {
-                    width: 100px;
-                    accessible-label: "Volume";
-                    minimum: 0;
-                    maximum: 100;
-                    step: 5;
-                    value <=> PlayerState.volume;
-                    changed => {
-                        PlayerState.volume-changed();
+        if PlayerState.loaded: HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 16px;
+            padding-top: 14px;
+            padding-bottom: 14px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                RoundButton {
+                    icon: Icons.back;
+                    icon-filled: false;
+                    size: 34px;
+                    accessible-label: "Back 10 seconds";
+                    clicked => {
+                        PlayerState.skip(-10);
                     }
                 }
             }
 
-            HorizontalLayout {
-                spacing: 8px;
-                Button {
-                    text: PlayerState.playing ? "Pause" : "Play";
-                    width: 70px;
+            VerticalLayout {
+                alignment: center;
+                RoundButton {
+                    icon: PlayerState.playing ? Icons.pause : Icons.play;
+                    on: true;
+                    size: 46px;
+                    accessible-label: PlayerState.playing ? "Pause" : "Play";
                     clicked => {
                         PlayerState.play-pause();
                     }
@@ -326,48 +413,103 @@ export component PlayerBar inherits Rectangle {
                         text: @markdown("Space");
                     }
                 }
+            }
 
-                Button {
-                    text: "Stop";
-                    clicked => {
-                        PlayerState.stop();
-                    }
-                }
-
-                Button {
-                    text: "-10 s";
-                    accessible-label: "Back 10 seconds";
-                    clicked => {
-                        PlayerState.skip(-10);
-                    }
-                }
-
-                Button {
-                    text: "+10 s";
+            VerticalLayout {
+                alignment: center;
+                RoundButton {
+                    icon: Icons.forward;
+                    icon-filled: false;
+                    size: 34px;
                     accessible-label: "Forward 10 seconds";
                     clicked => {
                         PlayerState.skip(10);
                     }
                 }
+            }
 
-                Label {
-                    min-width: 56px;
-                    horizontal-alignment: right;
-                    text: PlayerState.time(PlayerState.position);
+            VerticalLayout {
+                alignment: center;
+                width: 160px;
+                Text {
+                    text: PlayerState.title;
+                    color: Theme.text;
+                    font-size: 14px;
+                    font-weight: 700;
+                    overflow: elide;
                 }
 
+                Muted {
+                    text: PlayerState.subtitle;
+                    overflow: elide;
+                }
+            }
+
+            Muted {
+                min-width: 40px;
+                horizontal-alignment: right;
+                text: PlayerState.time(PlayerState.position);
+            }
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
                 WaveformSeek { }
+            }
 
-                Label {
-                    min-width: 56px;
-                    text: PlayerState.time(PlayerState.length);
+            Muted {
+                min-width: 40px;
+                text: PlayerState.time(PlayerState.length);
+            }
+
+            Muted {
+                text: "Listen to";
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Dropdown {
+                    width: 170px;
+                    accessible-name: "Channels to listen to";
+                    model: PlayerState.listen;
+                    current-index <=> PlayerState.listen-index;
+                    selected => {
+                        PlayerState.listen-changed();
+                    }
                 }
+            }
 
-                Button {
-                    text: "Close";
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    icon: Icons.volume;
+                    size: 16px;
+                    color: Theme.muted;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                VolumeSlider {
+                    value <=> PlayerState.volume;
+                    changed => {
+                        PlayerState.volume-changed();
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                RoundButton {
+                    icon: Icons.close;
+                    icon-filled: false;
+                    size: 30px;
                     accessible-label: "Close the player";
                     clicked => {
                         PlayerState.close();
+                    }
+                    Tooltip {
+                        text: @markdown("Close the player");
                     }
                 }
             }

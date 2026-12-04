@@ -303,6 +303,7 @@ fn show_closed(state: &PlayerState<'_>) {
     state.set_loaded(false);
     state.set_playing(false);
     state.set_title("".into());
+    state.set_subtitle("".into());
     state.set_position(0.0);
     state.set_length(0.0);
     state.set_session_index(-1);
@@ -317,7 +318,8 @@ fn show_closed(state: &PlayerState<'_>) {
 }
 
 /// Loads the session in `folder` and starts playing it.
-pub(crate) fn load(app: &Rc<App>, folder: PathBuf, title: SharedString) {
+/// `title` is its name and `subtitle` its date and time.
+pub(crate) fn load(app: &Rc<App>, folder: PathBuf, title: SharedString, subtitle: SharedString) {
     close(app);
     let generation = app.player.load.get() + 1;
     app.player.load.set(generation);
@@ -331,7 +333,7 @@ pub(crate) fn load(app: &Rc<App>, folder: PathBuf, title: SharedString) {
         on_ui_thread(move |app| match session {
             _ if app.player.load.get() != generation => {}
             Ok(session) => {
-                if let Err(e) = start(app, &session, &title) {
+                if let Err(e) = start(app, &session, &title, &subtitle) {
                     tracing::warn!(folder = %folder.display(), error = %e, "could not play");
                     close(app);
                     message::inform(app, "Play", &e);
@@ -345,7 +347,7 @@ pub(crate) fn load(app: &Rc<App>, folder: PathBuf, title: SharedString) {
     });
 }
 
-fn start(app: &Rc<App>, session: &Session, title: &str) -> Result<(), String> {
+fn start(app: &Rc<App>, session: &Session, title: &str, subtitle: &str) -> Result<(), String> {
     let Some(ui) = app.ui() else { return Ok(()) };
     let log = &session.log;
     let sources = playback::sources(&app.split.channel_setup(), log.channels);
@@ -420,6 +422,7 @@ fn start(app: &Rc<App>, session: &Session, title: &str) -> Result<(), String> {
     let state = ui.global::<PlayerState>();
     state.set_loaded(true);
     state.set_title(title.into());
+    state.set_subtitle(subtitle.into());
     state.set_length(log.frames as f32 / log.sample_rate as f32);
     state.set_position(0.0);
     state.set_channels(i32::from(log.channels));
