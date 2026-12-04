@@ -25,6 +25,10 @@ export global PlayerState {
     in property <int> channels;
     // The first channel (from 1) of the source chosen in "Listen", or 0 for the ticked channels.
     in property <int> solo;
+    // The waveform of all channels, drawn by Rust at the seek bar's size, as a mask to colour.
+    in property <image> waveform;
+    // In seconds.
+    in property <[float]> markers;
 
     callback play-session(int);
     callback play-pause();
@@ -40,6 +44,10 @@ export global PlayerState {
     // Moves the solo up (-1) or down (1) the channels.
     callback move-solo(int);
     callback close();
+    // The seek bar's size changed, in physical pixels.
+    callback waveform-resized(float, float);
+    // A position picked on the seek bar, moved onto a marker within the tolerance (both in seconds).
+    pure callback snap(float, float) -> float;
 
     // `m:ss`, or `h:mm:ss` from an hour.
     public pure function time(seconds: float) -> string {
@@ -52,6 +60,198 @@ export global PlayerState {
             return hours + ":" + (minutes < 10 ? "0" : "") + minutes + ":" + pad-secs;
         }
         minutes + ":" + pad-secs
+    }
+}
+
+// The played part, the playhead and the pointer of a waveform: `mask` coloured in the foreground
+// colour, and again in the accent colour up to the position. Pressing and dragging moves the
+// position; releasing seeks there. Shared by the seek bar and the channel rows.
+export component WaveformView inherits Rectangle {
+    in property <image> mask;
+    // Shows the position and seeks.
+    in property <bool> active;
+    // Moves a pick onto a marker near it.
+    in property <bool> snapping;
+    out property <bool> has-hover: touch.has-hover;
+    out property <length> mouse-x: touch.mouse-x;
+    callback pressed();
+
+    property <float> length: max(PlayerState.length, 0.001);
+    property <length> played: root.active ? root.width * clamp(PlayerState.position / root.length, 0, 1) : 0px;
+
+    // The time at `x`.
+    public pure function at(x: length) -> float {
+        let seconds = clamp(x / root.width, 0, 1) * PlayerState.length;
+        // 4 px either side.
+        root.snapping ? PlayerState.snap(seconds, 4px / root.width * PlayerState.length) : seconds
+    }
+
+    Image {
+        width: root.width;
+        height: root.height;
+        source: root.mask;
+        image-fit: fill;
+        colorize: Palette.foreground;
+        opacity: 0.45;
+        accessible-role: none;
+    }
+
+    if root.active: Rectangle {
+        x: 0;
+        width: root.played;
+        clip: true;
+        Image {
+            x: 0;
+            width: root.width;
+            height: root.height;
+            source: root.mask;
+            image-fit: fill;
+            colorize: Palette.accent-background;
+            accessible-role: none;
+        }
+    }
+
+    @children
+
+    if root.active: Rectangle {
+        x: round(root.played / 1phx) * 1phx;
+        width: 1px;
+        background: Palette.foreground;
+    }
+
+    touch := TouchArea {
+        enabled: root.active;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                root.pressed();
+                PlayerState.dragging = true;
+                PlayerState.position = root.at(self.mouse-x);
+            } else if (event.button == PointerEventButton.left && event.kind == PointerEventKind.up && PlayerState.dragging) {
+                PlayerState.dragging = false;
+                PlayerState.seek(PlayerState.position);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                PlayerState.position = root.at(self.mouse-x);
+            }
+        }
+    }
+}
+
+// The seek bar: the whole session as a waveform of all channels, the played part in the accent
+// colour, and the markers. Click or drag to seek; the arrow keys, Home and End work as on a slider.
+component WaveformSeek inherits Rectangle {
+    property <bool> enabled: PlayerState.length > 0;
+
+    height: 64px;
+    min-width: 120px;
+    horizontal-stretch: 1;
+    border-radius: 4px;
+    background: Palette.alternate-background;
+    clip: true;
+    accessible-role: slider;
+    accessible-label: "Position";
+    accessible-enabled: root.enabled;
+    accessible-value: PlayerState.position;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: PlayerState.length;
+    accessible-value-step: 5;
+    accessible-action-set-value(v) => {
+        if (v.is-float()) {
+            root.go(v.to-float());
+        }
+    }
+    accessible-action-increment => {
+        root.go(PlayerState.position + 5);
+    }
+    accessible-action-decrement => {
+        root.go(PlayerState.position - 5);
+    }
+    forward-focus: keys;
+
+    function go(seconds: float) {
+        PlayerState.seek(clamp(seconds, 0, PlayerState.length));
+    }
+
+    changed width => {
+        PlayerState.waveform-resized(self.width / 1phx, self.height / 1phx);
+    }
+    changed height => {
+        PlayerState.waveform-resized(self.width / 1phx, self.height / 1phx);
+    }
+    init => {
+        PlayerState.waveform-resized(self.width / 1phx, self.height / 1phx);
+    }
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        // Space, Up and Down are left to the Split tab: play or pause, and the solo.
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) {
+                root.go(PlayerState.position - 5);
+                return accept;
+            }
+            if (event.text == Key.RightArrow) {
+                root.go(PlayerState.position + 5);
+                return accept;
+            }
+            if (event.text == Key.Home) {
+                root.go(0);
+                return accept;
+            }
+            if (event.text == Key.End) {
+                root.go(PlayerState.length);
+                return accept;
+            }
+            reject
+        }
+
+        view := WaveformView {
+            width: root.width;
+            height: root.height;
+            mask: PlayerState.waveform;
+            active: root.enabled;
+            snapping: true;
+            pressed => {
+                keys.focus();
+            }
+
+            for marker in PlayerState.markers: Rectangle {
+                // Whole pixels, so the colour isn't spread thin over two.
+                x: round(root.width * clamp(marker / max(PlayerState.length, 0.001), 0, 1) / 1phx) * 1phx;
+                width: 1px;
+                background: #e8a400;
+            }
+        }
+    }
+
+    if view.has-hover && root.enabled: Rectangle {
+        x: round(view.mouse-x / 1phx) * 1phx;
+        width: 1px;
+        background: Palette.foreground;
+        opacity: 0.5;
+    }
+
+    if view.has-hover && root.enabled: Rectangle {
+        x: clamp(view.mouse-x - self.width / 2, 2px, root.width - self.width - 2px);
+        y: 2px;
+        width: hover-time.preferred-width + 8px;
+        height: hover-time.preferred-height + 2px;
+        border-radius: 3px;
+        background: Palette.background.transparentize(0.15);
+        hover-time := Text {
+            text: PlayerState.time(view.at(view.mouse-x));
+            font-size: 11px;
+            color: Palette.foreground;
+            accessible-role: none;
+        }
+    }
+
+    Rectangle {
+        border-width: keys.has-focus ? 2px : 1px;
+        border-radius: 4px;
+        border-color: keys.has-focus ? Palette.accent-background : Palette.border;
     }
 }
 
@@ -156,22 +356,7 @@ export component PlayerBar inherits Rectangle {
                     text: PlayerState.time(PlayerState.position);
                 }
 
-                Slider {
-                    horizontal-stretch: 1;
-                    accessible-label: "Position";
-                    enabled: PlayerState.length > 0;
-                    minimum: 0;
-                    maximum: max(PlayerState.length, 1);
-                    step: 5;
-                    value <=> PlayerState.position;
-                    changed => {
-                        PlayerState.dragging = true;
-                    }
-                    released(value) => {
-                        PlayerState.dragging = false;
-                        PlayerState.seek(value);
-                    }
-                }
+                WaveformSeek { }
 
                 Label {
                     min-width: 56px;

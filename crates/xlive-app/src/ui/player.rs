@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
 use cpal::{FromSample, SizedSample};
-use slint::{ComponentHandle as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{
+    ComponentHandle as _, Image, Model as _, ModelRc, SharedString, Timer, TimerMode, VecModel,
+};
 use xlive_core::playback::{self, Mix, Renderer, Source};
 use xlive_core::session::Session;
 
@@ -219,7 +221,22 @@ pub(crate) fn connect(app: &Rc<App>, ui: &MainWindow) {
     on!(on_solo_channel, |app, number| solo(&app, number));
     on!(on_move_solo, |app, step| move_solo(&app, step));
     on!(on_close, |app| close(&app));
+    state.on_snap(snap);
     set_volume(app);
+}
+
+/// A position picked on the seek bar, moved onto a marker if one is within `tolerance` seconds.
+fn snap(seconds: f32, tolerance: f32) -> f32 {
+    let Some(ui) = super::app::current_ui() else {
+        return seconds;
+    };
+    let markers = ui.global::<PlayerState>().get_markers();
+    markers
+        .iter()
+        .map(|marker| (marker, (marker - seconds).abs()))
+        .filter(|&(_, distance)| distance <= tolerance)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(seconds, |(marker, _)| marker)
 }
 
 fn to_frame(seconds: f32, sample_rate: u32) -> u64 {
@@ -295,6 +312,8 @@ fn show_closed(state: &PlayerState<'_>) {
         ALL_TICKED,
     )])));
     state.set_listen_index(0);
+    state.set_waveform(Image::default());
+    state.set_markers(ModelRc::default());
 }
 
 /// Loads the session in `folder` and starts playing it.
@@ -404,6 +423,9 @@ fn start(app: &Rc<App>, session: &Session, title: &str) -> Result<(), String> {
     state.set_length(log.frames as f32 / log.sample_rate as f32);
     state.set_position(0.0);
     state.set_channels(i32::from(log.channels));
+    let rate = log.sample_rate.max(1) as f32;
+    let markers: Vec<f32> = log.markers.iter().map(|&m| m as f32 / rate).collect();
+    state.set_markers(ModelRc::new(VecModel::from(markers)));
     show_session_index(app);
     show_solo(app);
     levels::refresh(app);

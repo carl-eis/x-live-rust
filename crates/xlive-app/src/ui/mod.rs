@@ -6,6 +6,7 @@ mod files;
 mod levels;
 mod merge_tab;
 mod message;
+mod overview;
 mod player;
 mod split_tab;
 

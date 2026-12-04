@@ -17,6 +17,7 @@ use xlive_core::split::{self, ChannelSetup, MAX_CHANNELS, SplitError, SplitRepor
 use super::app::{App, on_ui_thread};
 use super::generated::{ChannelRow, MainWindow, PlayerState, SessionRow, SplitState};
 use super::levels::{self, LevelsState};
+use super::overview::OverviewState;
 use super::{files, message, player};
 
 const BIT_DEPTHS: [u16; 4] = [8, 16, 24, 32];
@@ -34,6 +35,7 @@ pub(crate) struct SplitTab {
     /// Counts scans, so that the result of an outdated one is ignored.
     scan: Cell<u64>,
     pub(super) levels: RefCell<LevelsState>,
+    pub(super) overview: RefCell<OverviewState>,
 }
 
 impl SplitTab {

@@ -6,6 +6,7 @@
 //! - [`split`]: the split job.
 //! - [`merge`]: the merge job.
 //! - [`playback`]: a session as stereo audio, for listening.
+//! - [`overview`]: the loudness of each channel over a session, for waveforms and levels.
 //! - [`scene`]: channel names from X32 scene files.
 //! - [`job`]: progress and cancelling.
 //! - [`names`]: safe and unique file names.
@@ -20,6 +21,7 @@ pub mod logging;
 pub mod markers;
 pub mod merge;
 pub mod names;
+pub mod overview;
 pub mod paths;
 pub mod playback;
 pub mod sample;
