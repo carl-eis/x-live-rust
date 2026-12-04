@@ -3,8 +3,10 @@
 ## 0. Progress
 
 As of 2026-12-04. Phases 0 to 10 are merged to `master`.
-The latest release is v0.6.1 (2026-12-04): PR #11, a fix that keeps the lists and the Export
-options at the top of their panels in a tall window (Phase 10, fixed after v0.6.0). v0.6.0
+The latest release is v0.7.0 (2026-12-04): PR #13 gives the exe and its window the app's logo as
+their icon, and PR #12 updates the README screenshots. v0.6.1 (2026-12-04) brought PR #11, a fix
+that keeps the lists and the Export options at the top of their panels in a tall window (Phase 10,
+fixed after v0.6.0). v0.6.0
 (2026-12-04) brought PRs #9 and #10, a channel setup per recording, a stereo chain button, a stop
 button in the player, and row waveforms drawn off the UI thread. Merge is still marked untested on
 a console.
