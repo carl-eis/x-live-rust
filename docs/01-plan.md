@@ -3,7 +3,9 @@
 ## 0. Progress
 
 As of 2026-12-04. Phases 0 to 10 are merged to `master`.
-The latest release is v0.5.0.
+The latest release is v0.6.0 (2026-12-04): PRs #9 and #10, a channel setup per recording, a stereo
+chain button, a stop button in the player, and row waveforms drawn off the UI thread. Merge is still
+marked untested on a console.
 
 | Phase | State |
 |---|---|
