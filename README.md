@@ -6,7 +6,8 @@ and Midas M32.
 - **Split** X-Live sessions into one WAV per channel or stereo pair, with channel names typed in,
   kept as presets, or taken from an X32 scene file.
 - **Merge** separate WAVs into a session the X-Live card can play.
-- **Listen** to a session before splitting it, with a seek bar, and choose which channels to hear.
+- **Listen** to a session before splitting it, with a seek bar, and solo one channel at a time.
+- **See the level** of each channel before splitting, and which ones "skip silent" will leave out.
 
 ![The Split tab](docs/images/split.png)
 
@@ -32,6 +33,7 @@ has the design, the X-Live file format, and what has and hasn't been checked; th
 | 5 | Merge | Built; not yet tried on a console |
 | 6 | Console checks and release | Released (latest v0.2.0); console checks to do |
 | 7 | Playback on the Split tab | Built; in v0.2.0 |
+| 8 | Workflow: levels, solo, shortcuts, dither, REAPER projects | Built; not yet released |
 
 ## Download
 
@@ -47,17 +49,27 @@ The exe isn't signed, so Windows SmartScreen may say "Windows protected your PC"
 
 1. Choose the `X_LIVE` folder of the SD card (or a copy of it), or a single session, and tick the
    sessions.
-2. Choose and name the channels. "Stereo with next" makes one stereo file of two channels.
+2. Choose and name the channels. **Stereo** makes one stereo file of the channel and the next one.
    **Save as** keeps the channel setup as a preset, and the last setup comes back when the app
    starts.
-3. Choose the output folder and options, then press **Split**.
+3. Choose the output folder and options, then press **Split** (Ctrl+Enter).
+
+The channel table shows the peak level of each channel of one session: the one in the player, or
+else the first ticked one. A quick scan reads a part of a long session, and playing it raises the
+levels to what was heard, so the real peak can be higher than shown; the line under the table says
+which. Channels below the silence threshold are marked **silent**: with "skip silent" on, the split
+leaves them out. Rows that none of the ticked sessions has are dimmed, and the split ignores them.
 
 Each session gets its own new folder, named by date, time and session name. Existing files are never
 overwritten. Cancelling keeps the sessions that are finished and removes the unfinished one.
 
-- Output is 8, 16, 24 (default) or 32-bit WAV, and RF64 for files over 4 GB.
+- Output is 8, 16, 24 (default) or 32-bit WAV, and RF64 for files over 4 GB. **Dither** (on by
+  default) adds TPDF dither when writing 16 or 8 bits.
 - Channels with a peak below the silence threshold are left out. The summary lists them.
 - Markers become cue points in each WAV, and `markers.txt` with the times in seconds.
+- **REAPER project** also writes a `.RPP` file into each session's folder: one track per file,
+  named like the file, and the markers. Open it in REAPER to start mixing. It refers to the files
+  by name, so the folder can be moved as a whole.
 
 **Names from scene...** fills the channel names from an X32 scene file (`.scn`, saved on the console
 or with X32-Edit). Each recorded channel gets the name of the console channel whose source is the
@@ -75,22 +87,26 @@ through the default Windows sound output. The bar has **Play**/**Pause**, **Stop
 **+10 s**, a seek bar to jump anywhere (click or drag it, or use the arrow keys, Home and End),
 **Close**, and a volume slider.
 
-**Listen** chooses what you hear: the channels ticked in the channel table (the default), or a
-single channel or stereo pair, so you can find out what is on each channel before naming it.
-Single channels play in the middle and stereo pairs left and right; ticking channels or changing
-the pairs is heard at once. Playback only reads the recording.
+While a session is loaded, each channel row has a solo button, **S**: it plays only that channel
+(or pair), and clicking it again goes back to the ticked channels. **Up** and **Down** move the solo
+to the next channel, so you can click down the table and name the channels as you hear them.
+**Listen** offers the same choice as a list: the channels ticked in the channel table (the default),
+or a single channel or stereo pair. Single channels play in the middle and stereo pairs left and
+right; ticking channels or changing the pairs is heard at once. Playback only reads the recording.
+
+Until a session is loaded, the player bar is one line, so the lists get the room.
 
 ## Merging
 
 ![The Merge tab](docs/images/merge.png)
 
-1. **Add files...**: WAV files with any names, 16, 24 or 32-bit (also 32-bit float), mono or
+1. **Add files...** (Ctrl+O): WAV files with any names, 16, 24 or 32-bit (also 32-bit float), mono or
    stereo, at 44.1 or 48 kHz. Files added together are sorted by name. Channels follow the list
    order, and a stereo file fills two channels; use **Up** and **Down** to change it.
 2. Optionally give the session a name (at most 16 characters) and markers: times in seconds,
    separated by commas, spaces or new lines, typed in or loaded from a file such as the
    `markers.txt` that splitting writes.
-3. Choose the `X_LIVE` folder of the SD card as the output, and press **Merge**.
+3. Choose the `X_LIVE` folder of the SD card as the output, and press **Merge** (Ctrl+Enter).
 
 The app converts what it must to the format the console records: 24-bit samples, 8, 16 or 32
 channels (unused ones are silent), all files padded with silence to the longest, and takes of at
@@ -102,14 +118,29 @@ The session is named by the time it was made, as the console names its recording
 temporary folder, read back and checked, and only then gets its real name, so a card never holds a
 half-written session.
 
+## Keyboard shortcuts
+
+| Key | Does |
+|---|---|
+| Space | Play or pause |
+| Up, Down | Solo the channel above or below |
+| Ctrl+O | Choose the source (Split), or add files (Merge) |
+| F5 | Read the source again |
+| Ctrl+Enter | Split, or merge |
+| Esc | Close a dialog |
+
+Keys go to a text field first while you type in it, so Space, Up and Down only work outside text
+fields. **Help > About** lists them too.
+
 ## Limits
 
 - Windows only, and no command line.
 - No resampling: merged files must all be 44.1 kHz or all 48 kHz.
-- No dither when splitting to 16 or 8 bits.
 - A recording that continues on a second card can't be joined.
-- No REAPER marker export. Playback is for checking recordings: it uses the default sound output,
-  and changes the sample rate in a simple way if the output's differs from the session's.
+- Projects only for REAPER, not for other DAWs. Playback is for checking recordings: it uses the
+  default sound output, and changes the sample rate in a simple way if the output's differs from the
+  session's.
+- Files can't be dropped onto the window: Slint 1.18 doesn't support it on Windows yet.
 - Files over 4 GB need a drive formatted as exFAT or NTFS, not FAT32. The X-Live card itself never
   gets files over 4 GB.
 
