@@ -2,7 +2,7 @@
 
 import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette } from "std-widgets.slint";
 import { ErrorText, JobState, Label, Row } from "common.slint";
-import { PlayerBar, PlayerState } from "player.slint";
+import { PlayerBar, PlayerState, WaveformView } from "player.slint";
 
 export struct SessionRow {
     selected: bool,
@@ -51,6 +51,9 @@ export global SplitState {
     in-out property <bool> reaper;
     // Which session the levels in the channel table come from.
     in property <string> levels-text;
+    // The waveform of each channel of that session, by channel number from 0, drawn by Rust at
+    // the rows' size as masks to colour.
+    in property <[image]> waves;
     in property <string> error;
 
     callback browse-source();
@@ -69,6 +72,8 @@ export global SplitState {
     callback browse-output();
     // "Skip silent" or its threshold changed.
     callback silence-changed();
+    // The rows' waveforms changed size, in physical pixels.
+    callback waves-resized(float, float);
     callback split();
 }
 
@@ -176,6 +181,40 @@ component SoloButton inherits Rectangle {
         text: root.enabled
             ? @markdown("Solo: listen to this channel alone. Up and Down move the solo")
             : @markdown("Play a session to solo its channels");
+    }
+}
+
+// The waveform of one channel in its row. While a session plays, it shows the played part and seeks
+// on a click; it never takes the focus, the seek bar is the keyboard's way to seek.
+component RowWave inherits Rectangle {
+    in property <int> number;
+    in property <image> wave;
+    in property <bool> playable;
+
+    height: 28px;
+    accessible-role: image;
+    accessible-label: "Waveform of channel " + root.number;
+
+    // Every row's waveform has the same size; Rust ignores the repeats.
+    changed width => {
+        SplitState.waves-resized(self.width / 1phx, self.height / 1phx);
+    }
+    changed height => {
+        SplitState.waves-resized(self.width / 1phx, self.height / 1phx);
+    }
+    init => {
+        SplitState.waves-resized(self.width / 1phx, self.height / 1phx);
+    }
+
+    WaveformView {
+        width: root.width;
+        height: root.height;
+        mask: root.wave;
+        active: root.playable;
+    }
+
+    Tooltip {
+        text: root.playable ? @markdown("Click to play from here") : @markdown("Play a session to seek");
     }
 }
 
@@ -289,6 +328,8 @@ component SessionList inherits VerticalLayout {
 }
 
 component ChannelTable inherits VerticalLayout {
+    // Room for a waveform of 80 px next to a name of 120 px, besides the other columns.
+    property <bool> waves-shown: list.width >= 500px;
     spacing: 6px;
     HorizontalLayout {
         spacing: 8px;
@@ -361,7 +402,7 @@ component ChannelTable inherits VerticalLayout {
         border-width: 1px;
         border-color: Palette.border;
         border-radius: 4px;
-        ListView {
+        list := ListView {
             width: parent.width - 2px;
             height: parent.height - 2px;
             for row in SplitState.channels: Rectangle {
@@ -402,17 +443,29 @@ component ChannelTable inherits VerticalLayout {
 
                     if row.right-side: Label {
                         horizontal-stretch: 1;
+                        min-width: root.waves-shown ? 120px : 0px;
                         text: "(right of " + (row.number - 1) + ")";
                         opacity: 0.7;
                     }
                     if !row.right-side: LineEdit {
                         horizontal-stretch: 1;
+                        min-width: root.waves-shown ? 120px : 0px;
                         enabled: row.extract;
                         placeholder-text: "Name";
                         accessible-label: "Name of channel " + row.number;
                         text <=> row.name;
                         edited => {
                             SplitState.channels-changed();
+                        }
+                    }
+
+                    if root.waves-shown: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 2;
+                        RowWave {
+                            number: row.number;
+                            wave: SplitState.waves[row.number - 1];
+                            playable: PlayerState.loaded && row.number <= PlayerState.channels;
                         }
                     }
 

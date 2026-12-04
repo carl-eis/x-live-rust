@@ -17,6 +17,7 @@ use xlive_core::{APP_DISPLAY_NAME, paths};
 use super::generated::{JobState, MainWindow, SummaryDialog};
 use super::merge_tab::{self, MergeTab};
 use super::message::{self, Dialogs};
+use super::overview;
 use super::player::{self, Player};
 use super::split_tab::{self, SplitTab};
 
@@ -64,6 +65,11 @@ pub(crate) fn on_ui_thread(f: impl FnOnce(&Rc<App>) + Send + 'static) {
     }
 }
 
+/// The window, from code that has no app at hand. Only on the UI thread.
+pub(crate) fn current_ui() -> Option<MainWindow> {
+    CURRENT.with(|current| current.borrow().upgrade())?.ui()
+}
+
 /// Runs the window until the user closes it.
 pub(crate) fn run() -> anyhow::Result<()> {
     let ui = MainWindow::new()?;
@@ -87,6 +93,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
     message::connect(&app);
     player::connect(&app, &ui);
     split_tab::connect(&app, &ui);
+    overview::connect(&app);
     merge_tab::connect(&app, &ui);
     connect_summary(&app, &ui);
     if let Some(e) = config_error {

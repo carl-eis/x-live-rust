@@ -1,6 +1,6 @@
 //! Turns a session into stereo audio for listening: reads the takes from any position, mixes the
-//! chosen channels to two and changes the sample rate to the sound card's. Also finds the level of
-//! each channel, so the user can see which channels hold anything.
+//! chosen channels to two and changes the sample rate to the sound card's. Also keeps the level of
+//! each channel played, so the user can see which channels hold anything.
 //!
 //! There is no sound card code here; the app plays what [`Renderer::render`] gives.
 
@@ -142,56 +142,21 @@ impl Levels {
     }
 }
 
-/// Frames read at each place by [`scan_levels`].
-const SCAN_FRAMES: usize = 4096;
-
-/// Finds the level of each channel quickly: reads all of a session up to `reads` times
-/// [`SCAN_FRAMES`] frames long, or that many evenly spaced pieces of a longer one. Returns `None`
-/// if `cancelled` says so before the end.
-pub fn scan_levels(
-    session: &Session,
-    reads: usize,
-    cancelled: &dyn Fn() -> bool,
-) -> io::Result<Option<Levels>> {
-    let mut audio = SessionAudio::new(session);
-    let mut levels = Levels::new(audio.channels);
-    let wanted = (reads * SCAN_FRAMES) as u64;
-    let complete = audio.frames <= wanted;
-    let starts: Vec<u64> = if complete {
-        (0..audio.frames).step_by(SCAN_FRAMES).collect()
-    } else {
-        let count = reads.max(1) as u64;
-        let last = audio.frames - SCAN_FRAMES as u64;
-        (0..count).map(|i| i * last / (count - 1).max(1)).collect()
-    };
-    let mut samples = Vec::new();
-    for start in starts {
-        if cancelled() {
-            return Ok(None);
-        }
-        samples.clear();
-        audio.read(start, SCAN_FRAMES, &mut samples)?;
-        levels.add(&samples);
-    }
-    levels.complete = complete;
-    Ok(Some(levels))
-}
-
 /// Reads a session's audio from any frame, across takes.
 #[derive(Debug)]
-struct SessionAudio {
+pub(crate) struct SessionAudio {
     /// Path, where the audio starts, and frames, for each take.
     takes: Vec<(PathBuf, u64, u64)>,
-    channels: usize,
+    pub(crate) channels: usize,
     /// The length in `SE_LOG.BIN`. The last take may hold padding after it.
-    frames: u64,
+    pub(crate) frames: u64,
     /// The open take: its number and file.
     open: Option<(usize, File)>,
     bytes: Vec<u8>,
 }
 
 impl SessionAudio {
-    fn new(session: &Session) -> Self {
+    pub(crate) fn new(session: &Session) -> Self {
         let channels = usize::from(session.log.channels).max(1);
         let frame_bytes = channels as u64 * 4;
         Self {
@@ -212,7 +177,12 @@ impl SessionAudio {
 
     /// Appends up to `count` frames from `start` to `out`, and returns how many. Fewer only at the
     /// end of the session.
-    fn read(&mut self, start: u64, count: usize, out: &mut Vec<i32>) -> io::Result<usize> {
+    pub(crate) fn read(
+        &mut self,
+        start: u64,
+        count: usize,
+        out: &mut Vec<i32>,
+    ) -> io::Result<usize> {
         let end = self.frames.min(start.saturating_add(count as u64));
         let mut frame = start;
         let mut take_start = 0;
@@ -478,33 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn levels_of_a_short_session_are_exact() {
-        let fixture = SessionFixture {
-            take_blocks: vec![2, 1],
-            ..SessionFixture::default()
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let session = Session::open(&fixture.write(dir.path())).unwrap();
-        let levels = scan_levels(&session, 64, &|| false).unwrap().unwrap();
-        assert!(levels.complete);
-        assert_eq!(levels.peaks, true_peaks(&fixture));
-        assert_eq!(scan_levels(&session, 64, &|| true).unwrap(), None);
-    }
-
-    #[test]
-    fn levels_of_a_long_session_are_a_sample() {
-        // 8 channels of 1024 frames per block: 40960 frames, read 3 times 4096.
-        let fixture = SessionFixture {
-            take_blocks: vec![30, 10],
-            ..SessionFixture::default()
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let session = Session::open(&fixture.write(dir.path())).unwrap();
-        let levels = scan_levels(&session, 3, &|| false).unwrap().unwrap();
-        assert!(!levels.complete);
-        // The last piece ends at the last frame, which holds the highest value of each channel.
-        assert_eq!(levels.peaks, true_peaks(&fixture));
-
+    fn levels_are_raised() {
         let mut lower = Levels {
             peaks: vec![0, u32::MAX],
             complete: false,
