@@ -6,8 +6,10 @@ and Midas M32.
 - **Split** X-Live sessions into one WAV per channel or stereo pair, with channel names typed in,
   kept as presets, or taken from an X32 scene file.
 - **Merge** separate WAVs into a session the X-Live card can play.
-- **Listen** to a session before splitting it, with a seek bar, and solo one channel at a time.
-- **See the level** of each channel before splitting, and which ones "skip silent" will leave out.
+- **Listen** to a session before splitting it, with a waveform seek bar, and solo one channel at a
+  time.
+- **See each channel**: a waveform and the level of each one before splitting, and which ones "skip
+  silent" will leave out.
 
 ![The Split tab](docs/images/split.png)
 
@@ -34,6 +36,7 @@ has the design, the X-Live file format, and what has and hasn't been checked; th
 | 6 | Console checks and release | Released (latest v0.3.0); console checks to do |
 | 7 | Playback on the Split tab | Built; in v0.2.0 |
 | 8 | Workflow: levels, solo, shortcuts, dither, REAPER projects | Built; in v0.3.0 |
+| 9 | Waveform seek bar and a waveform in each channel row | Built; not released yet |
 
 ## Download
 
@@ -54,10 +57,17 @@ The exe isn't signed, so Windows SmartScreen may say "Windows protected your PC"
    starts.
 3. Choose the output folder and options, then press **Split** (Ctrl+Enter).
 
-The channel table shows the peak level of each channel of one session: the one in the player, or
-else the first ticked one. A quick scan reads a part of a long session, and playing it raises the
-levels to what was heard, so the real peak can be higher than shown; the line under the table says
-which. Channels below the silence threshold are marked **silent**: with "skip silent" on, the split
+The channel table shows a waveform and the peak level of each channel of one session: the one in
+the player, or else the first ticked one. The line under the table says which. Seeing which channel
+holds the kick, the talking or nothing makes naming them quicker. Each row's waveform is scaled to
+its own loudest moment (raised by at most 30 dB, so a channel with nothing on it stays a flat line);
+the level beside it gives the real level. When the table is too narrow, the rows hide their
+waveforms.
+
+A quick scan reads a few short pieces of the session spread over its length, never the whole of a
+long one: from a disk it takes well under a second. The outline shows at once and then sharpens.
+Playing a session raises the levels to what was heard, so the real peak can be higher than shown;
+the line under the table says which. Channels below the silence threshold are marked **silent**: with "skip silent" on, the split
 leaves them out. Rows that none of the ticked sessions has are dimmed, and the split ignores them.
 
 Each session gets its own new folder, named by date, time and session name. Existing files are never
@@ -84,8 +94,18 @@ function that writes to the recordings, and it asks first.
 
 **Play** next to a session loads it into the player bar under the lists and starts playing it
 through the default Windows sound output. The bar has **Play**/**Pause**, **Stop**, **-10 s** and
-**+10 s**, a seek bar to jump anywhere (click or drag it, or use the arrow keys, Home and End),
-**Close**, and a volume slider.
+**+10 s**, **Close**, a volume slider, and a seek bar that is a waveform of the whole session:
+
+- It shows all channels together, whatever is soloed, with the part already played in blue and the
+  session's markers as amber lines.
+- Click anywhere to jump there, or drag: the audio follows when you let go. A click near a marker
+  lands exactly on it.
+- Hovering shows the time under the pointer.
+- After a click (or Tab), **Left** and **Right** move 5 s, and **Home** and **End** go to the start
+  and the end.
+
+While a session plays, the waveforms in the channel rows show the played part too, and a click on
+one also jumps there, without changing the solo.
 
 While a session is loaded, each channel row has a solo button, **S**: it plays only that channel
 (or pair), and clicking it again goes back to the ticked channels. **Up** and **Down** move the solo
@@ -124,6 +144,7 @@ half-written session.
 |---|---|
 | Space | Play or pause |
 | Up, Down | Solo the channel above or below |
+| Left, Right, Home, End | Move 5 s, or go to the start or end, when the seek bar has the focus |
 | Ctrl+O | Choose the source (Split), or add files (Merge) |
 | F5 | Read the source again |
 | Ctrl+Enter | Split, or merge |
@@ -166,7 +187,8 @@ With [mise](https://mise.jdx.dev), `mise run ci` runs the same checks as CI. Pus
 
 Some tests are skipped by default because they need console recordings or the C tools' output. They
 only read those files; the split test also needs an empty folder for its output in
-`XLIVE_TEST_OUTPUT`:
+`XLIVE_TEST_OUTPUT`. `console_recordings_overview` compares the waveform scan with every sample of
+each recording (add `--nocapture` to see the numbers):
 
 ```powershell
 $env:XLIVE_TEST_DATA = 'D:\path\to\X_LIVE'

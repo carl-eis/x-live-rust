@@ -2,7 +2,8 @@
 
 ## 0. Progress
 
-As of 2026-12-04. Phases 0 to 8 are merged to `master`. The latest release is v0.3.0.
+As of 2026-12-04. Phases 0 to 8 are merged to `master`; Phase 9 is on the `feat/waveforms` branch.
+The latest release is v0.3.0.
 
 | Phase | State |
 |---|---|
@@ -15,6 +16,7 @@ As of 2026-12-04. Phases 0 to 8 are merged to `master`. The latest release is v0
 | 6. Console checks and release | **v0.1.0 released** on 2026-12-03, with merge marked untested. **Not done:** every console check (`02-console-checks.md`). |
 | 7. Playback | **Built and checked locally**, on a 48 kHz sound output only. Merged (PR #5) and **released in v0.2.0** on 2026-12-03, with merge still marked untested. |
 | 8. Workflow | **Built and checked locally**, except opening a project in REAPER and listening to dither. Merged (PR #6) and **released in v0.3.0** on 2026-12-04, with merge still marked untested. |
+| 9. Waveforms | **Built and checked locally**, except from an SD card and with a screen reader. Planned in `05-waveform-seek-bar.md`. Not merged yet. |
 
 **Phase 0, checked:** format, clippy, the one test (logging) and the release build pass. The release
 exe opens its window; both tabs, About and Quit work; it writes its log file. The exe is 14.5 MB, and
@@ -241,6 +243,51 @@ dithered output, the level scan from an SD card, and a screen reader.
 - Dropping files on the window isn't possible: the winit backend of Slint 1.18 doesn't pass
   dropped files on.
 - §4.9 (a recording that continues on a second card) needs a real example first.
+
+**Phase 9, built:** the waveform seek bar and the row waveforms of `05-waveform-seek-bar.md`, with
+all of its decisions W1 to W13. `overview.rs` in the core replaces `scan_levels`: one scan feeds the
+seek bar, the row waveforms and the level meters.
+
+**Phase 9, checked:**
+- Unit tests: a short session is read whole across 3 takes, with a column over a take boundary, and
+  its levels are exact; a long one is read in 4 pieces per column, every column is read and no value
+  exceeds the true one; an hour of 16 channels stays within 1 M frames; the coarse-to-fine order,
+  and a mask without gaps after the first round; cancelling keeps the columns read, and a second
+  scan carries on; merging two scans; the masks: size, mirroring, two tones, stretching and merging
+  columns, all channels against one, the 30 dB limit, and silence as a flat line.
+- On the 9 example recordings (`console_recordings_overview`), every column of every channel read
+  whole and compared: the quick peak was within 6 dB of the true one in 98.4 % of the columns louder
+  than -50 dBFS (67386 of 68472), never above it. Scans took 40 ms to 1 s each from the hard disk.
+  The first session's waveforms go flat at 32 s of 44: its samples there peak at 3 of 65535, so the
+  recording really is silent.
+- The release build, driven through Windows UI Automation on the example recordings, with
+  `config.json` backed up and restored: the waveforms were complete 0.4 s after **Play**; a click
+  at 90 % sought there; a drag moved the time, and the audio only on release; Left, Right, Home and
+  End sought with the seek bar focused, while Space still paused and Down still soloed; UIA found a
+  "Position" slider and `SetValue(100)` sought to 100 s; a click on a row waveform sought there and
+  left the solo alone; with no session loaded, the rows showed the first ticked session and a click
+  did nothing; silent channels showed a flat line; soloing didn't change the seek bar. On a copy of
+  a session with 3 markers added, they showed, and a click 2 px from one landed on it exactly
+  (12.000 s), one 15 px away didn't. The rows hid their waveforms at 800 × 560 and showed them at
+  1280 and 1600 wide. Resizing didn't scan again (one log line per session). Also at 150 %
+  (`SLINT_SCALE_FACTOR`) with the software renderer, and with the light Fluent style.
+
+**Phase 9, not checked:** the scan from an SD card or card reader (§8 of `05` has the fallback if
+it is slow), comparing the waveforms with a DAW (the numeric comparison above stands in for it),
+Narrator, and Windows' own 150 % setting and light mode (the checks used Slint's scale factor and a
+build with the light style).
+
+**Phase 9, choices made:**
+- The scan sends what it has at most 10 times a second; the UI thread merges it with what it had,
+  so a scan stopped for another session carries on later from where it was.
+- Markers are amber, like the solo button, and drawn on whole pixels so a 1 px line keeps its
+  colour. The playhead is a 1 px line in the text colour.
+- Every row's waveform reports its size and Rust ignores the repeats, rather than only the first
+  row: the list is virtualised, so the first row may not exist.
+- The row waveforms hide below a channel list 500 px wide: 80 px for the waveform and 120 px for
+  the name, besides the other columns.
+- A marker within 4 px of a click is snapped to by Rust (`PlayerState.snap`), since Slint functions
+  can't loop over a list.
 
 **Open question:** should merge convert sample rates? The plan refuses files that don't match (§2.5).
 
@@ -650,6 +697,21 @@ and a console recording plays, seeks and stops in the release build. Listen to o
 
 **Done when:** the core parts are tested, the release build is driven through the new controls on a
 console recording, and a split's project opens in REAPER with its tracks and markers.
+
+### Phase 9: Waveforms (built, SD card check open)
+
+The plan is `05-waveform-seek-bar.md`.
+
+1. `overview.rs` in the core: a few short pieces of each of 2048 columns, read coarse to fine, and
+   the masks drawn from them. It replaces the level scan.
+2. The seek bar: a waveform of all channels, the played part, markers, hover time, click and drag,
+   keys, and the slider's accessibility.
+3. A waveform in each channel row, which seeks while a session plays, hidden when the table is
+   narrow.
+
+**Done when:** the core is tested, the release build is driven through the seek bar and the rows on
+the example recordings, and the waveforms of the largest one are complete within a few seconds from
+an SD card.
 
 ## 6. Risks
 

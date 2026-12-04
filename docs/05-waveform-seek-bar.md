@@ -1,9 +1,9 @@
 # 05: Waveform seek bar
 
 A plan to replace the player bar's seek slider with a waveform that is also the seek bar, like the
-one in MusicBee, and to give each row of the channel table a small waveform of its channel. As of
-2026-12-04, at `f14542a` (v0.3.0). Nothing here is built yet. If it is built, it becomes Phase 9 in
-`01-plan.md`.
+one in MusicBee, and to give each row of the channel table a small waveform of its channel. Written
+on 2026-12-04, at `f14542a` (v0.3.0). **Built** on 2026-12-04 as Phase 9 of `01-plan.md`, which
+records what was checked and the choices made while building it.
 
 ## 1. Summary
 
