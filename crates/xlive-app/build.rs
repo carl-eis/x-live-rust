@@ -3,7 +3,7 @@
 //! Explorer's Properties dialog.
 
 fn main() {
-    let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
+    let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
     slint_build::compile_with_config("ui/app.slint", config).expect("the Slint UI should compile");
 
     println!("cargo:rerun-if-changed=res/app.manifest");

@@ -1,16 +1,25 @@
-// The Split tab.
+// The Split tab: where the recordings come from, then three steps: pick the recordings, name the
+// channels, export.
 
-import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette } from "std-widgets.slint";
-import { ErrorText, JobState, Label, Row } from "common.slint";
-import { PlayerBar, PlayerState, WaveformView } from "player.slint";
+import { ScrollView } from "std-widgets.slint";
+import {
+    AppButton, Chip, Dropdown, ErrorText, Field, Icon, Icons, JobProgress, JobState, Muted, Panel,
+    RoundButton, StepHeader, TickBox, Theme, Toggle
+} from "common.slint";
+import { PlayerState, WaveformView } from "player.slint";
 
 export struct SessionRow {
     selected: bool,
     // False for a damaged session; `details` is the reason then.
     usable: bool,
+    // Date, time and name, such as "2026-08-09 09:27:12 King of Kings".
     title: string,
+    // The name given on the console, or empty.
     name: string,
+    // The time, length and channels, such as "09:27 · 0:44 · 16 channels", or why it is damaged.
     details: string,
+    // The day, such as "SUNDAY 9 AUGUST", on the first session of each day; else empty.
+    heading: string,
 }
 
 export struct ChannelRow {
@@ -35,11 +44,18 @@ export global SplitState {
     in property <[SessionRow]> sessions;
     // Shown instead of an empty session list.
     in property <string> sessions-text;
+    // Such as "9 recordings found".
+    in property <string> found-text;
     in property <int> selected-count;
+    in property <int> usable-count;
     in property <[ChannelRow]> channels;
-    // The first one is "(none)": changing a ComboBox's model always selects an entry.
+    // The first one is "No preset": changing a model always selects an entry.
     in property <[string]> presets;
     in-out property <int> preset;
+    // Names one click puts in a channel's name field.
+    in property <[string]> quick-names;
+    // The channel (from 1) a quick name goes to, or 0.
+    in property <int> name-target;
     in-out property <string> output;
     in property <[string]> bit-depths;
     in-out property <int> bit-depth;
@@ -49,8 +65,20 @@ export global SplitState {
     in-out property <bool> markers;
     in-out property <bool> dither;
     in-out property <bool> reaper;
-    // Which session the levels in the channel table come from.
-    in property <string> levels-text;
+    // The session the levels in the channel table come from, and why that one.
+    in property <string> levels-name;
+    in property <string> levels-reason;
+    // Such as "6 channels with sound".
+    in property <string> channels-heading;
+    // The numbers of the silent channels "skip silent" leaves out, such as "05".
+    in property <[string]> silent-numbers;
+    // Show the silent channels in the table too.
+    in-out property <bool> show-silent;
+    // Under the table: hidden channels, and how exact the levels are.
+    in property <string> channels-note;
+    // What the split makes: a headline and the details.
+    in property <string> outcome-title;
+    in property <string> outcome-text;
     // The waveform of each channel of that session, by channel number from 0, drawn by Rust at
     // the rows' size as masks to colour.
     in property <[image]> waves;
@@ -63,8 +91,14 @@ export global SplitState {
     callback sessions-changed();
     callback rename(int);
     callback select-channels(bool);
-    // A channel's "extract", "stereo" or name changed.
+    // A channel's "extract" or name changed.
     callback channels-changed();
+    // Pairs the channel with this number (from 1) with the next one, or unpairs it.
+    callback set-stereo(int, bool);
+    // A quick name was clicked.
+    callback quick-name(string);
+    // The name field of the channel with this number (from 1) got the focus.
+    callback name-focused(int);
     callback preset-chosen();
     callback save-preset();
     callback delete-preset();
@@ -77,42 +111,291 @@ export global SplitState {
     callback split();
 }
 
-// The peak of one channel: a bar with the level written on it.
-component LevelMeter inherits Rectangle {
+// ----- Where the recordings come from -----
+
+component SourceBar inherits Rectangle {
+    vertical-stretch: 0;
+    background: Theme.header;
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 7px;
+                background: Theme.card;
+                border-width: 1px;
+                border-color: Theme.line;
+                Icon {
+                    icon: Icons.card;
+                    size: 16px;
+                    color: Theme.muted;
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Muted {
+                text: "Recordings from";
+                font-size: 11px;
+            }
+
+            Text {
+                text: SplitState.source != "" ? SplitState.source : "No folder chosen yet";
+                color: SplitState.source != "" ? Theme.text : Theme.muted;
+                font-size: 14px;
+                overflow: elide;
+                accessible-label: "Source";
+            }
+        }
+
+        Muted {
+            text: SplitState.found-text;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            AppButton {
+                text: SplitState.source != "" ? "Change folder" : "Choose folder";
+                icon: Icons.folder;
+                accessible-label: "Browse for source";
+                clicked => {
+                    SplitState.browse-source();
+                }
+                Tooltip {
+                    text: @markdown("Choose the X_LIVE folder of the card, or one recording (Ctrl+O)");
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            AppButton {
+                text: "Refresh";
+                clicked => {
+                    SplitState.scan();
+                }
+                Tooltip {
+                    text: @markdown("Read the folder again (F5)");
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
+// ----- Step 1: the recordings -----
+
+
+component SessionPanel inherits Panel {
+    VerticalLayout {
+        padding: 18px;
+        padding-bottom: 8px;
+        spacing: 12px;
+        StepHeader {
+            step: 1;
+            title: "Pick recordings";
+            subtitle: "Tick the songs you want as separate tracks";
+        }
+
+        HorizontalLayout {
+            spacing: 4px;
+            Text {
+                horizontal-stretch: 1;
+                text: SplitState.selected-count + " of " + SplitState.usable-count + " ticked";
+                color: Theme.text;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+
+            AppButton {
+                kind: "link";
+                text: "Tick all";
+                padding-x: 6px;
+                accessible-label: "Select all sessions";
+                clicked => {
+                    SplitState.select-sessions(true);
+                }
+            }
+
+            AppButton {
+                kind: "link";
+                text: "Clear";
+                padding-x: 6px;
+                accessible-label: "Select no sessions";
+                clicked => {
+                    SplitState.select-sessions(false);
+                }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            if SplitState.sessions.length == 0: Text {
+                y: 20px;
+                width: parent.width - 24px;
+                text: SplitState.sessions-text;
+                color: Theme.muted;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            ScrollView {
+                VerticalLayout {
+                    padding-right: 10px;
+                    for row[index] in SplitState.sessions: VerticalLayout {
+                        padding-bottom: 8px;
+                        spacing: 8px;
+                        if row.heading != "": Text {
+                            text: row.heading;
+                            color: Theme.muted;
+                            font-size: 11px;
+                            font-weight: 700;
+                            letter-spacing: 0.6px;
+                        }
+                        card := Rectangle {
+                        property <bool> loaded: index == PlayerState.session-index;
+
+                        height: 54px;
+                        border-radius: Theme.radius;
+                        background: card.loaded ? Theme.accent-tint : touch.has-hover ? Theme.card-hover : Theme.card;
+                        border-width: 1px;
+                        border-color: card.loaded ? Theme.accent : Theme.card;
+
+                        // A click on the card ticks it, like a click on the tick box.
+                        touch := TouchArea {
+                            enabled: row.usable;
+                            clicked => {
+                                row.selected = !row.selected;
+                                SplitState.sessions-changed();
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                TickBox {
+                                    enabled: row.usable;
+                                    checked <=> row.selected;
+                                    accessible-label: row.title;
+                                    toggled => {
+                                        SplitState.sessions-changed();
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                spacing: 1px;
+                                Text {
+                                    text: row.name != "" ? row.name : row.usable ? "Untitled recording" : row.title;
+                                    color: row.name != "" ? Theme.text : Theme.muted;
+                                    font-italic: row.name == "" && row.usable;
+                                    font-size: 14px;
+                                    font-weight: row.name != "" ? 600 : 400;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: row.details;
+                                    color: row.usable ? Theme.muted : Theme.bad;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
+                            }
+
+                            if row.usable: VerticalLayout {
+                                alignment: center;
+                                AppButton {
+                                    kind: "ghost";
+                                    icon: Icons.pencil;
+                                    icon-size: 14px;
+                                    enabled: !JobState.running;
+                                    accessible-label: "Rename";
+                                    clicked => {
+                                        SplitState.rename(index);
+                                    }
+                                    Tooltip {
+                                        text: @markdown("Rename the recording on the card");
+                                    }
+                                }
+                            }
+
+                            if row.usable: VerticalLayout {
+                                alignment: center;
+                                RoundButton {
+                                    icon: card.loaded && PlayerState.playing ? Icons.pause : Icons.play;
+                                    on: card.loaded;
+                                    accessible-label: card.loaded && PlayerState.playing ? "Pause" : "Play the session of " + row.title;
+                                    clicked => {
+                                        if (card.loaded) {
+                                            PlayerState.play-pause();
+                                        } else {
+                                            PlayerState.play-session(index);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ----- Step 2: the channels -----
+
+// The peak of one channel: a bar, and the level under it.
+component LevelMeter inherits VerticalLayout {
     in property <int> number;
     in property <float> level;
     in property <string> text;
     in property <bool> silent;
 
-    width: 64px;
-    height: 22px;
-    border-radius: 3px;
-    background: Palette.alternate-background;
+    width: 84px;
+    alignment: center;
+    spacing: 4px;
     accessible-role: AccessibleRole.text;
     accessible-label: "Level of channel " + root.number;
     accessible-value: root.silent ? "silent, " + root.text : root.text;
 
-    if root.level > 0: Rectangle {
-        x: 0;
-        width: parent.width * min(1, root.level);
-        border-radius: 3px;
-        background: root.silent ? #8a8a8a66 : root.level > 0.95 ? #d1343899 : #3a9b4c99;
+    Rectangle {
+        height: 5px;
+        border-radius: 2.5px;
+        background: Theme.line-strong;
+        if root.level > 0: Rectangle {
+            x: 0;
+            width: parent.width * min(1, root.level);
+            border-radius: 2.5px;
+            background: root.silent ? Theme.faint : root.level > 0.95 ? Theme.bad : Theme.good;
+        }
     }
 
     Text {
-        text: root.silent ? "silent" : root.text;
+        text: root.text == "" ? "Peak ..." : root.silent ? "Silent, " + root.text : "Peak " + root.text;
+        color: root.silent || root.text == "" ? Theme.faint : Theme.muted;
         font-size: 11px;
-        color: Palette.foreground;
-        opacity: root.silent ? 0.7 : 1;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+        overflow: elide;
         accessible-role: none;
-    }
-
-    Tooltip {
-        text: root.silent
-            ? @markdown("Peak \{root.text}: below the silence threshold, so the split leaves it out")
-            : @markdown("Peak \{root.text}");
     }
 }
 
@@ -123,12 +406,12 @@ component SoloButton inherits Rectangle {
     in property <bool> enabled;
     callback clicked();
 
-    width: 28px;
-    height: 26px;
-    border-radius: 4px;
+    width: 32px;
+    height: 32px;
+    border-radius: Theme.radius;
     border-width: 1px;
-    border-color: root.on ? #c99a00 : Palette.border;
-    background: root.on ? #e8b500 : transparent;
+    border-color: root.on ? Theme.accent : Theme.line-strong;
+    background: root.on ? Theme.accent : touch.has-hover && root.enabled ? Theme.card-hover : transparent;
     opacity: root.enabled ? 1 : 0.4;
     accessible-role: button;
     accessible-label: "Solo channel " + root.number;
@@ -141,13 +424,10 @@ component SoloButton inherits Rectangle {
         }
     }
 
-    Text {
-        text: "S";
-        font-weight: 600;
-        color: root.on ? #000000 : Palette.foreground;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        accessible-role: none;
+    Icon {
+        icon: Icons.headphones;
+        size: 16px;
+        color: root.on ? Theme.on-accent : Theme.muted;
     }
 
     // Takes the focus when clicked, away from a name field, so Up and Down then move the solo.
@@ -162,8 +442,9 @@ component SoloButton inherits Rectangle {
             reject
         }
 
-        TouchArea {
+        touch := TouchArea {
             enabled: root.enabled;
+            mouse-cursor: pointer;
             clicked => {
                 keys.focus();
                 root.clicked();
@@ -172,15 +453,15 @@ component SoloButton inherits Rectangle {
     }
 
     if keys.has-focus: Rectangle {
-        border-radius: 5px;
+        border-radius: Theme.radius;
         border-width: 2px;
-        border-color: Palette.accent-background;
+        border-color: Theme.accent;
     }
 
     Tooltip {
         text: root.enabled
             ? @markdown("Solo: listen to this channel alone. Up and Down move the solo")
-            : @markdown("Play a session to solo its channels");
+            : @markdown("Play a recording to solo its channels");
     }
 }
 
@@ -214,461 +495,722 @@ component RowWave inherits Rectangle {
     }
 
     Tooltip {
-        text: root.playable ? @markdown("Click to play from here") : @markdown("Play a session to seek");
+        text: root.playable ? @markdown("Click to play from here") : @markdown("Play a recording to seek");
     }
 }
 
-component SessionList inherits VerticalLayout {
-    spacing: 6px;
-    HorizontalLayout {
-        spacing: 8px;
-        Label {
-            text: "Sessions";
-            font-weight: 600;
-            horizontal-stretch: 1;
-        }
+// The pill between two channels that pairs them as one stereo file.
+component LinkPill inherits Rectangle {
+    in property <int> number;
+    in property <bool> on;
+    callback clicked();
 
-        Button {
-            text: "All";
-            accessible-label: "Select all sessions";
-            clicked => {
-                SplitState.select-sessions(true);
+    height: 22px;
+    width: pill.preferred-width;
+    border-radius: 11px;
+    background: root.on ? Theme.accent.transparentize(0.88) : touch.has-hover ? Theme.card-hover : Theme.window;
+    border-width: 1px;
+    border-color: root.on ? Theme.accent : Theme.line-strong;
+    accessible-role: button;
+    accessible-label: "Stereo, channel " + root.number + " with next";
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    pill := HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 10px;
+        spacing: 5px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                icon: Icons.link;
+                size: 11px;
+                color: root.on ? Theme.accent : Theme.muted;
             }
         }
 
-        Button {
-            text: "None";
-            accessible-label: "Select no sessions";
-            clicked => {
-                SplitState.select-sessions(false);
-            }
+        Text {
+            text: root.on ? "Stereo pair" : "Link " + root.number + " + " + (root.number + 1) + " as stereo";
+            color: root.on ? Theme.accent : Theme.muted;
+            font-size: 11px;
+            font-weight: root.on ? 600 : 400;
+            vertical-alignment: center;
+            accessible-role: none;
         }
     }
 
-    Rectangle {
-        vertical-stretch: 1;
-        border-width: 1px;
-        border-color: Palette.border;
-        border-radius: 4px;
-        if SplitState.sessions.length == 0: Label {
-            width: parent.width - 24px;
-            text: SplitState.sessions-text;
-            horizontal-alignment: center;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    Tooltip {
+        text: root.on ? @markdown("One stereo file of the two channels. Click to split them again") : @markdown("Make one stereo file of the two channels");
+    }
+}
+
+// A name to put in a channel's name field with one click.
+component QuickName inherits Rectangle {
+    in property <string> text;
+    height: 26px;
+    width: quick-text.preferred-width + 22px;
+    border-radius: 13px;
+    background: touch.has-hover ? Theme.card-hover : Theme.card;
+    border-width: 1px;
+    border-color: Theme.line-strong;
+    accessible-role: button;
+    accessible-label: "Quick name " + root.text;
+    accessible-action-default => {
+        SplitState.quick-name(root.text);
+    }
+    quick-text := Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: 12px;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            SplitState.quick-name(root.text);
+        }
+    }
+
+    Tooltip {
+        text: @markdown("Name the highlighted channel, then go to the next one");
+    }
+}
+
+// Two digits, as on the console.
+global Format {
+    public pure function two(n: int) -> string {
+        (n < 10 ? "0" : "") + n
+    }
+}
+
+
+component ChannelPanel inherits Panel {
+    // Room for a waveform next to a name, besides the other columns.
+    property <bool> waves-shown: root.width >= 520px;
+    property <[string]> examples: [
+        "Lead vocal", "Backing vocal", "Acoustic guitar", "Keys", "Electric guitar", "Kick", "Bass",
+        "Snare", "Overheads", "Talkback"
+    ];
+
+    // Whether the row with this index is in the table.
+    pure function shown(index: int) -> bool {
+        index >= 0 && index < SplitState.channels.length
+            && SplitState.channels[index].recorded
+            && (SplitState.show-silent || !SplitState.channels[index].silent)
+    }
+
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        StepHeader {
+            step: 2;
+            title: "Name your channels";
+            if SplitState.levels-name != "": HorizontalLayout {
+                Muted {
+                    text: "Waveforms and levels are from ";
+                }
+
+                Text {
+                    text: SplitState.levels-name;
+                    color: Theme.text;
+                    font-size: 12px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                Muted {
+                    horizontal-stretch: 1;
+                    text: ", " + SplitState.levels-reason;
+                    overflow: elide;
+                }
+            }
+            if SplitState.levels-name == "": Muted {
+                text: "Tick a recording to see its waveforms and levels";
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Dropdown {
+                width: 150px;
+                accessible-name: "Preset";
+                model: SplitState.presets;
+                current-index <=> SplitState.preset;
+                selected => {
+                    SplitState.preset-chosen();
+                }
+            }
+
+            AppButton {
+                text: "Save as preset";
+                icon: Icons.save;
+                clicked => {
+                    SplitState.save-preset();
+                }
+            }
+
+            if SplitState.preset > 0: AppButton {
+                icon: Icons.trash;
+                accessible-label: "Delete";
+                clicked => {
+                    SplitState.delete-preset();
+                }
+                Tooltip {
+                    text: @markdown("Delete this preset");
+                }
+            }
+
+            AppButton {
+                text: "Names from scene file";
+                icon: Icons.lines;
+                accessible-label: "Channel names from an X32 scene file";
+                clicked => {
+                    SplitState.names-from-scene();
+                }
+            }
+
+            Rectangle { }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                alignment: start;
+                Muted {
+                    height: 26px;
+                    text: "Quick names";
+                }
+            }
+
+            FlexboxLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                for name in SplitState.quick-names: QuickName {
+                    text: name;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 4px;
+            Text {
+                text: SplitState.channels-heading;
+                color: Theme.text;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                width: 6px;
+            }
+
+            AppButton {
+                kind: "link";
+                text: "Tick all";
+                padding-x: 6px;
+                min-height: 24px;
+                font-size: 12px;
+                accessible-label: "Extract all channels";
+                clicked => {
+                    SplitState.select-channels(true);
+                }
+            }
+
+            AppButton {
+                kind: "link";
+                text: "Clear";
+                padding-x: 6px;
+                min-height: 24px;
+                font-size: 12px;
+                accessible-label: "Extract no channels";
+                clicked => {
+                    SplitState.select-channels(false);
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            Muted {
+                text: "Solo while playing";
+            }
+        }
+
+        scroll := ScrollView {
+            vertical-stretch: 1;
+            content := VerticalLayout {
+                padding-right: 10px;
+                for row[index] in SplitState.channels: VerticalLayout {
+                    if root.shown(index): VerticalLayout {
+                        padding-bottom: 8px;
+                        Rectangle {
+
+                        height: 46px;
+                        border-radius: Theme.radius;
+                        background: Theme.card;
+                        opacity: row.silent ? 0.6 : 1;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 8px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                TickBox {
+                                    accessible-label: "Extract channel " + row.number;
+                                    enabled: !row.right-side;
+                                    checked <=> row.extract;
+                                    toggled => {
+                                        SplitState.channels-changed();
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                Chip {
+                                    text: Format.two(row.number);
+                                    font-size: 12px;
+                                    height: 28px;
+                                    min-width: 32px;
+                                }
+                            }
+
+                            if row.right-side: Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: root.waves-shown ? 140px : 60px;
+                                Text {
+                                    x: 10px;
+                                    width: parent.width - 10px;
+                                    text: "Right side of " + Format.two(row.number - 1);
+                                    color: Theme.muted;
+                                    font-italic: true;
+                                    overflow: elide;
+                                }
+                            }
+                            if !row.right-side: VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                min-width: root.waves-shown ? 140px : 60px;
+                                name := Field {
+                                    enabled: row.extract;
+                                    placeholder: "e.g. " + root.examples[mod(row.number - 1, root.examples.length)];
+                                    accessible-name: "Name of channel " + row.number;
+                                    text <=> row.name;
+                                    edited => {
+                                        SplitState.channels-changed();
+                                    }
+                                    changed has-focus => {
+                                        if (self.has-focus) {
+                                            SplitState.name-focused(row.number);
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.waves-shown: VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1.3;
+                                RowWave {
+                                    number: row.number;
+                                    wave: SplitState.waves[row.number - 1];
+                                    playable: PlayerState.loaded && row.number <= PlayerState.channels;
+                                }
+                            }
+
+                            LevelMeter {
+                                number: row.number;
+                                opacity: row.level >= 0 ? 1 : 0.4;
+                                level: row.level;
+                                text: row.level-text;
+                                silent: row.silent;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                SoloButton {
+                                    number: row.number;
+                                    // Hidden on the right side of a pair: the left one solos both.
+                                    opacity: row.right-side ? 0 : self.enabled ? 1 : 0.4;
+                                    enabled: PlayerState.loaded && !row.right-side
+                                        && row.number <= PlayerState.channels;
+                                    on: PlayerState.solo == row.number
+                                        || (row.right-side && PlayerState.solo == row.number - 1);
+                                    clicked => {
+                                        PlayerState.solo-channel(row.number);
+                                    }
+                                }
+                            }
+                        }
+
+                        // The channel quick names go to.
+                        if SplitState.name-target == row.number && !row.right-side: Rectangle {
+                            border-radius: Theme.radius;
+                            border-width: 1px;
+                            border-color: Theme.accent.transparentize(0.5);
+                        }
+                        }
+                    }
+                    // Between this row and the next: pair them as stereo.
+                    if root.shown(index) && root.shown(index + 1) && !row.right-side && row.extract
+                        && (mod(row.number, 2) == 1 || row.stereo): HorizontalLayout {
+                        padding-left: 52px;
+                        padding-bottom: 8px;
+                        alignment: start;
+                        LinkPill {
+                            number: row.number;
+                            on: row.stereo;
+                            clicked => {
+                                SplitState.set-stereo(row.number, !row.stereo);
+                            }
+                        }
+                    }
+                }
+
+                if SplitState.silent-numbers.length > 0: Rectangle {
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: Theme.line-strong;
+                    HorizontalLayout {
+                        padding: 14px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 8px;
+                            Text {
+                                text: SplitState.silent-numbers.length == 1 ? "1 silent channel will be skipped" : SplitState.silent-numbers.length + " silent channels will be skipped";
+                                color: Theme.text;
+                                font-weight: 600;
+                            }
+
+                            FlexboxLayout {
+                                spacing: 6px;
+                                for number in SplitState.silent-numbers: Chip {
+                                    width: 32px;
+                                    text: number;
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            AppButton {
+                                text: SplitState.show-silent ? "Hide them" : "Show them";
+                                icon: SplitState.show-silent ? Icons.chevron-up : Icons.chevron-down;
+                                clicked => {
+                                    SplitState.show-silent = !SplitState.show-silent;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if SplitState.channels-note != "": Text {
+                    text: SplitState.channels-note;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+// ----- Step 3: export -----
+
+component OptionLine inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> caption;
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    callback toggled();
+    spacing: 12px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            color: root.enabled ? Theme.text : Theme.muted;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        @children
+
+        if root.caption != "": Muted {
+            text: root.caption;
             wrap: word-wrap;
         }
+    }
 
-        ListView {
-            width: parent.width - 2px;
-            height: parent.height - 2px;
-            for row[index] in SplitState.sessions: Rectangle {
-                height: 48px;
-                // The session in the player.
-                background: index == PlayerState.session-index ? Palette.selection-background.transparentize(0.75) : transparent;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 16px;
-                    spacing: 8px;
-                    VerticalLayout {
-                        alignment: center;
-                        CheckBox {
-                            enabled: row.usable;
-                            checked <=> row.selected;
-                            accessible-label: row.title;
-                            toggled => {
-                                SplitState.sessions-changed();
-                            }
-                        }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        horizontal-stretch: 1;
-                        Label {
-                            text: row.name == "" ? row.title : row.title + "   " + row.name;
-                            overflow: elide;
-                        }
-
-                        if row.usable: Label {
-                            text: row.details;
-                            opacity: 0.7;
-                            overflow: elide;
-                        }
-                        if !row.usable: ErrorText {
-                            text: row.details;
-                            wrap: no-wrap;
-                            overflow: elide;
-                        }
-                    }
-
-                    if row.usable: VerticalLayout {
-                        alignment: center;
-                        Button {
-                            text: "Play";
-                            accessible-label: "Play the session of " + row.title;
-                            clicked => {
-                                PlayerState.play-session(index);
-                            }
-                        }
-                    }
-
-                    if row.usable: VerticalLayout {
-                        alignment: center;
-                        Button {
-                            text: "Rename";
-                            enabled: !JobState.running;
-                            clicked => {
-                                SplitState.rename(index);
-                            }
-                        }
-                    }
-                }
+    VerticalLayout {
+        alignment: center;
+        Toggle {
+            enabled: root.enabled;
+            accessible-label: root.title;
+            checked <=> root.checked;
+            toggled => {
+                root.toggled();
             }
         }
     }
 }
 
-component ChannelTable inherits VerticalLayout {
-    // Room for a waveform of 80 px next to a name of 120 px, besides the other columns.
-    property <bool> waves-shown: list.width >= 500px;
-    spacing: 6px;
-    HorizontalLayout {
-        spacing: 8px;
-        Label {
-            text: "Preset";
+component Section inherits Text {
+    color: Theme.text;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+component ExportPanel inherits Panel {
+    property <[string]> captions: [
+        "8-bit WAV is only for rough sketches: it is noisy.",
+        "16-bit WAV is CD quality, and half the size of 24-bit.",
+        "24-bit WAV is the best fit for mixing.",
+        "32-bit WAV keeps every bit the console recorded, in bigger files.",
+    ];
+
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        StepHeader {
+            step: 3;
+            title: "Export";
+            subtitle: "Each recording gets its own folder";
         }
 
-        ComboBox {
-            horizontal-stretch: 1;
-            min-width: 100px;
-            accessible-label: "Preset";
-            model: SplitState.presets;
-            current-index <=> SplitState.preset;
-            selected => {
-                SplitState.preset-chosen();
-            }
-        }
-
-        Button {
-            text: "Save as";
-            clicked => {
-                SplitState.save-preset();
-            }
-        }
-
-        Button {
-            text: "Delete";
-            enabled: SplitState.preset > 0;
-            clicked => {
-                SplitState.delete-preset();
-            }
-        }
-    }
-
-    HorizontalLayout {
-        spacing: 8px;
-        Label {
-            text: "Channels";
-            font-weight: 600;
-            horizontal-stretch: 1;
-        }
-
-        Button {
-            text: "Names from scene...";
-            accessible-label: "Channel names from an X32 scene file";
-            clicked => {
-                SplitState.names-from-scene();
-            }
-        }
-
-        Button {
-            text: "All";
-            accessible-label: "Extract all channels";
-            clicked => {
-                SplitState.select-channels(true);
-            }
-        }
-
-        Button {
-            text: "None";
-            accessible-label: "Extract no channels";
-            clicked => {
-                SplitState.select-channels(false);
-            }
-        }
-    }
-
-    Rectangle {
-        vertical-stretch: 1;
-        border-width: 1px;
-        border-color: Palette.border;
-        border-radius: 4px;
-        list := ListView {
-            width: parent.width - 2px;
-            height: parent.height - 2px;
-            for row in SplitState.channels: Rectangle {
-                height: 38px;
-                // Rows no ticked session has.
-                opacity: row.recorded ? 1 : 0.45;
-                HorizontalLayout {
-                    padding: 3px;
-                    padding-left: 8px;
-                    padding-right: 16px;
-                    spacing: 8px;
-                    CheckBox {
-                        width: 56px;
-                        text: row.number;
-                        accessible-label: "Extract channel " + row.number;
-                        enabled: !row.right-side;
-                        checked <=> row.extract;
-                        toggled => {
-                            SplitState.channels-changed();
-                        }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding-right: 6px;
+                spacing: 12px;
+                VerticalLayout {
+                    spacing: 6px;
+                    Section {
+                        text: "Save to";
                     }
 
-                    VerticalLayout {
-                        alignment: center;
-                        SoloButton {
-                            number: row.number;
-                            // Hidden on the right side of a pair: the left one solos both.
-                            opacity: row.right-side ? 0 : self.enabled ? 1 : 0.4;
-                            enabled: PlayerState.loaded && !row.right-side
-                                && row.number <= PlayerState.channels;
-                            on: PlayerState.solo == row.number
-                                || (row.right-side && PlayerState.solo == row.number - 1);
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Field {
+                            accessible-name: "Output";
+                            placeholder: "Choose a folder";
+                            text <=> SplitState.output;
+                        }
+
+                        AppButton {
+                            icon: Icons.folder;
+                            accessible-label: "Browse for output";
                             clicked => {
-                                PlayerState.solo-channel(row.number);
+                                SplitState.browse-output();
+                            }
+                            Tooltip {
+                                text: @markdown("Choose the output folder");
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 6px;
+                    Section {
+                        text: "File quality";
+                    }
+
+                    Rectangle {
+                        height: 38px;
+                        border-radius: Theme.radius;
+                        background: Theme.field;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        accessible-role: list;
+                        accessible-label: "Bits";
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 3px;
+                            for bits[index] in SplitState.bit-depths: Rectangle {
+                                border-radius: 6px;
+                                background: index == SplitState.bit-depth ? Theme.accent : bit-touch.has-hover ? Theme.card-hover : transparent;
+                                accessible-role: list-item;
+                                accessible-label: bits + "-bit";
+                                accessible-item-selectable: true;
+                                accessible-item-selected: index == SplitState.bit-depth;
+                                accessible-action-default => {
+                                    SplitState.bit-depth = index;
+                                }
+                                Text {
+                                    text: bits + "-bit";
+                                    color: index == SplitState.bit-depth ? Theme.on-accent : Theme.muted;
+                                    font-weight: index == SplitState.bit-depth ? 700 : 500;
+                                    accessible-role: none;
+                                }
+
+                                bit-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        SplitState.bit-depth = index;
+                                    }
+                                }
                             }
                         }
                     }
 
-                    if row.right-side: Label {
-                        horizontal-stretch: 1;
-                        min-width: root.waves-shown ? 120px : 0px;
-                        text: "(right of " + (row.number - 1) + ")";
-                        opacity: 0.7;
-                    }
-                    if !row.right-side: LineEdit {
-                        horizontal-stretch: 1;
-                        min-width: root.waves-shown ? 120px : 0px;
-                        enabled: row.extract;
-                        placeholder-text: "Name";
-                        accessible-label: "Name of channel " + row.number;
-                        text <=> row.name;
-                        edited => {
-                            SplitState.channels-changed();
-                        }
-                    }
-
-                    if root.waves-shown: VerticalLayout {
-                        alignment: center;
-                        horizontal-stretch: 2;
-                        RowWave {
-                            number: row.number;
-                            wave: SplitState.waves[row.number - 1];
-                            playable: PlayerState.loaded && row.number <= PlayerState.channels;
-                        }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        LevelMeter {
-                            number: row.number;
-                            opacity: row.level >= 0 ? 1 : 0.3;
-                            level: row.level;
-                            text: row.level-text;
-                            silent: row.silent;
-                        }
-                    }
-
-                    CheckBox {
-                        // Kept the same width on the right side of a pair, so the columns line up.
-                        opacity: row.right-side ? 0 : 1;
-                        text: "Stereo";
-                        accessible-label: "Stereo, channel " + row.number + " with next";
-                        enabled: !row.right-side && row.extract
-                            && row.number < SplitState.channels.length;
-                        checked <=> row.stereo;
-                        toggled => {
-                            SplitState.channels-changed();
-                        }
+                    Muted {
+                        text: root.captions[SplitState.bit-depth];
+                        wrap: word-wrap;
                     }
                 }
 
-                if !row.recorded: Tooltip {
-                    text: @markdown("None of the ticked sessions has channel \{row.number}");
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line;
+                }
+
+                OptionLine {
+                    title: "Number file names";
+                    caption: "01 Vocal.wav, 02 Keys.wav…";
+                    checked <=> SplitState.number-names;
+                }
+
+                OptionLine {
+                    title: "Export markers";
+                    caption: "As cue points and a markers.txt";
+                    checked <=> SplitState.markers;
+                }
+
+                OptionLine {
+                    title: "Make a REAPER project";
+                    caption: "One track per file, ready to mix";
+                    checked <=> SplitState.reaper;
+                }
+
+                OptionLine {
+                    title: "Dither";
+                    caption: "Only used for 16-bit or 8-bit files";
+                    // Only 8 and 16 bits lose anything.
+                    enabled: SplitState.bit-depth <= 1;
+                    checked <=> SplitState.dither;
+                }
+
+                OptionLine {
+                    title: "Skip silent channels";
+                    checked <=> SplitState.skip-silent;
+                    toggled => {
+                        SplitState.silence-changed();
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Muted {
+                            text: "Quieter than";
+                        }
+
+                        Field {
+                            width: 50px;
+                            min-height: 26px;
+                            font-size: 12px;
+                            alignment: center;
+                            accessible-name: "Silence threshold in dBFS";
+                            enabled: SplitState.skip-silent;
+                            text <=> SplitState.silence;
+                            edited => {
+                                SplitState.silence-changed();
+                            }
+                        }
+
+                        Muted {
+                            text: "dBFS";
+                        }
+                    }
                 }
             }
         }
-    }
 
-    Label {
-        text: SplitState.levels-text;
-        opacity: 0.7;
-        overflow: elide;
+        if SplitState.outcome-title != "": Rectangle {
+            border-radius: 10px;
+            background: Theme.card;
+            VerticalLayout {
+                padding: 14px;
+                spacing: 3px;
+                Muted {
+                    text: "You'll get";
+                }
+
+                Text {
+                    text: SplitState.outcome-title;
+                    color: Theme.text;
+                    font-size: 14px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+
+                if SplitState.outcome-text != "": Muted {
+                    text: SplitState.outcome-text;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if !JobState.running: AppButton {
+            kind: "primary";
+            min-height: 48px;
+            font-size: 15px;
+            text: SplitState.selected-count == 1 ? "Split 1 recording" : "Split " + SplitState.selected-count + " recordings";
+            hint: "Ctrl+Enter";
+            enabled: SplitState.selected-count > 0;
+            clicked => {
+                SplitState.split();
+            }
+        }
+        if JobState.running: JobProgress { }
+
+        if SplitState.error != "": ErrorText {
+            text: SplitState.error;
+            font-size: 12px;
+        }
     }
 }
 
 export component SplitPage inherits VerticalLayout {
-    padding: 10px;
-    spacing: 8px;
-    Row {
-        label: "Source";
-        label-width: 60px;
-        LineEdit {
-            accessible-label: "Source";
-            placeholder-text: "An X_LIVE folder, or a single session";
-            text <=> SplitState.source;
-            accepted => {
-                SplitState.scan();
-            }
-        }
-
-        Button {
-            text: "Browse";
-            accessible-label: "Browse for source";
-            clicked => {
-                SplitState.browse-source();
-            }
-            Tooltip {
-                text: @markdown("Choose the source (Ctrl+O)");
-            }
-        }
-
-        Button {
-            text: "Refresh";
-            clicked => {
-                SplitState.scan();
-            }
-            Tooltip {
-                text: @markdown("Read the source again (F5)");
-            }
-        }
-    }
+    SourceBar { }
 
     HorizontalLayout {
         vertical-stretch: 1;
-        spacing: 12px;
-        SessionList {
+        padding: 20px;
+        spacing: 18px;
+        // The side steps narrow with the window, down to their minimum, before the middle one does.
+        SessionPanel {
+            min-width: 270px;
+            preferred-width: 320px;
+            max-width: 320px;
             horizontal-stretch: 1;
-            preferred-width: 0px;
         }
 
-        ChannelTable {
+        ChannelPanel {
+            min-width: 380px;
+            preferred-width: 560px;
+            horizontal-stretch: 20;
+        }
+
+        ExportPanel {
+            min-width: 260px;
+            preferred-width: 310px;
+            max-width: 310px;
             horizontal-stretch: 1;
-            preferred-width: 0px;
-        }
-    }
-
-    PlayerBar { }
-
-    Row {
-        label: "Output";
-        label-width: 60px;
-        LineEdit {
-            accessible-label: "Output";
-            placeholder-text: "Each session gets its own folder in here";
-            text <=> SplitState.output;
-        }
-
-        Button {
-            text: "Browse";
-            accessible-label: "Browse for output";
-            clicked => {
-                SplitState.browse-output();
-            }
-        }
-    }
-
-    HorizontalLayout {
-        spacing: 8px;
-        Label {
-            text: "Bits";
-            width: 60px;
-        }
-
-        ComboBox {
-            width: 80px;
-            accessible-label: "Bits";
-            model: SplitState.bit-depths;
-            current-index <=> SplitState.bit-depth;
-        }
-
-        CheckBox {
-            text: "Dither";
-            // Only 8 and 16 bits lose anything.
-            enabled: SplitState.bit-depth <= 1;
-            checked <=> SplitState.dither;
-            Tooltip {
-                text: @markdown("Add a little noise when reducing to 16 or 8 bits, so quiet passages don't distort");
-            }
-        }
-
-        CheckBox {
-            text: "Number file names";
-            checked <=> SplitState.number-names;
-        }
-
-        CheckBox {
-            text: "Export markers";
-            checked <=> SplitState.markers;
-        }
-
-        CheckBox {
-            text: "REAPER project";
-            checked <=> SplitState.reaper;
-            Tooltip {
-                text: @markdown("Also write a REAPER project with one track per file, and the markers");
-            }
-        }
-
-        Rectangle { }
-    }
-
-    HorizontalLayout {
-        spacing: 8px;
-        CheckBox {
-            text: "Skip silent channels below";
-            checked <=> SplitState.skip-silent;
-            toggled => {
-                SplitState.silence-changed();
-            }
-        }
-
-        LineEdit {
-            width: 60px;
-            accessible-label: "Silence threshold in dBFS";
-            enabled: SplitState.skip-silent;
-            text <=> SplitState.silence;
-            edited => {
-                SplitState.silence-changed();
-            }
-        }
-
-        Label {
-            text: "dBFS";
-        }
-
-        Rectangle { }
-    }
-
-    HorizontalLayout {
-        spacing: 12px;
-        Button {
-            text: SplitState.selected-count == 1 ? "Split 1 session" : "Split " + SplitState.selected-count + " sessions";
-            primary: true;
-            enabled: SplitState.selected-count > 0 && !JobState.running;
-            clicked => {
-                SplitState.split();
-            }
-            Tooltip {
-                text: @markdown("Ctrl+Enter");
-            }
-        }
-
-        ErrorText {
-            horizontal-stretch: 1;
-            vertical-alignment: center;
-            text: SplitState.error;
         }
     }
 }

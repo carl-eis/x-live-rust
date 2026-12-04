@@ -1,60 +1,112 @@
 // The main window. The Rust side (src/ui/) fills in the properties and handles the callbacks;
 // this file only lays things out.
 
-import { Button, ProgressIndicator, TabWidget } from "std-widgets.slint";
-import { JobState, Label } from "common.slint";
+import { AppButton, Icon, Icons, JobState, Theme } from "common.slint";
 import {
     MessageDialog, MessageSheet, NameDialog, NameSheet, SummaryDialog, SummarySheet
 } from "dialogs.slint";
 import { MergePage, MergeState } from "merge.slint";
-import { PlayerState } from "player.slint";
+import { PlayerBar, PlayerState } from "player.slint";
 import { SplitPage, SplitState } from "split.slint";
 
 export { JobState, MergeState, MessageDialog, NameDialog, PlayerState, SplitState, SummaryDialog }
 
+// One side of the switch between Split and Merge.
+component TabButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> on;
+    callback clicked();
+
+    height: 36px;
+    min-width: tab-layout.preferred-width;
+    border-radius: 7px;
+    background: root.on ? Theme.card-hover : touch.has-hover ? Theme.card : transparent;
+    border-width: root.on ? 1px : 0px;
+    border-color: Theme.line-strong;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.on;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    tab-layout := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                icon: root.icon;
+                size: 15px;
+                color: root.on ? Theme.text : Theme.muted;
+            }
+        }
+
+        Text {
+            text: root.text;
+            color: root.on ? Theme.text : Theme.muted;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A line of the Help menu.
+component MenuLine inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 32px;
+    border-radius: 5px;
+    background: touch.has-hover ? Theme.card-hover : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => {
+        root.clicked();
+    }
+    Text {
+        x: 10px;
+        text: root.text;
+        color: Theme.text;
+        font-size: 13px;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 export component MainWindow inherits Window {
-    callback quit();
     callback open-logs();
     callback about();
+    callback shortcuts();
     // 0 for Split, 1 for Merge.
     in-out property <int> tab;
     property <bool> dialog-open: SummaryDialog.open || NameDialog.open || MessageDialog.open;
 
     title: "X-Live Rust";
-    preferred-width: 980px;
-    preferred-height: 680px;
-    min-width: 800px;
-    min-height: 560px;
-
-    MenuBar {
-        Menu {
-            title: "File";
-            MenuItem {
-                title: "Quit";
-                activated => {
-                    root.quit();
-                }
-            }
-        }
-
-        Menu {
-            title: "Help";
-            MenuItem {
-                title: "Open logs folder";
-                activated => {
-                    root.open-logs();
-                }
-            }
-
-            MenuItem {
-                title: "About";
-                enabled: !MessageDialog.open;
-                activated => {
-                    root.about();
-                }
-            }
-        }
-    }
+    background: Theme.window;
+    default-font-size: 13px;
+    preferred-width: 1240px;
+    preferred-height: 900px;
+    min-width: 1040px;
+    min-height: 640px;
 
     // Keyboard shortcuts. Keys go to the focused control first, so typing in a field isn't
     // taken away; what it doesn't use comes here. The dialogs have their own keys.
@@ -118,46 +170,145 @@ export component MainWindow inherits Window {
         }
 
         VerticalLayout {
-            TabWidget {
-                current-index <=> root.tab;
-                Tab {
-                    title: "Split";
-                    SplitPage { }
+            // The header: the name, the switch between Split and Merge, and help.
+            Rectangle {
+                vertical-stretch: 0;
+                background: Theme.header;
+                VerticalLayout {
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 32px;
+                                height: 32px;
+                                border-radius: 8px;
+                                background: Theme.accent;
+                                Icon {
+                                    icon: Icons.logo;
+                                    size: 20px;
+                                    color: Theme.on-accent;
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "X-Live Rust";
+                            color: Theme.text;
+                            font-size: 16px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+
+                        Rectangle {
+                            width: 12px;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                background: Theme.window;
+                                border-radius: 10px;
+                                HorizontalLayout {
+                                    padding: 4px;
+                                    spacing: 4px;
+                                    TabButton {
+                                        text: "Split recordings";
+                                        icon: Icons.split;
+                                        on: root.tab == 0;
+                                        clicked => {
+                                            root.tab = 0;
+                                        }
+                                    }
+
+                                    TabButton {
+                                        text: "Merge files";
+                                        icon: Icons.merge;
+                                        on: root.tab == 1;
+                                        clicked => {
+                                            root.tab = 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            AppButton {
+                                text: "Keyboard shortcuts";
+                                clicked => {
+                                    root.shortcuts();
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            help := AppButton {
+                                text: "Help";
+                                clicked => {
+                                    help-menu.show();
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.line;
+                    }
                 }
 
-                Tab {
-                    title: "Merge";
-                    MergePage { }
+                help-menu := PopupWindow {
+                    x: root.width - 200px - 20px;
+                    y: 52px;
+                    width: 200px;
+                    Rectangle {
+                        background: Theme.card;
+                        border-radius: Theme.radius;
+                        border-width: 1px;
+                        border-color: Theme.line-strong;
+                        drop-shadow-blur: 16px;
+                        drop-shadow-color: #00000080;
+                        VerticalLayout {
+                            padding: 4px;
+                            MenuLine {
+                                text: "Open logs folder";
+                                clicked => {
+                                    root.open-logs();
+                                }
+                            }
+
+                            MenuLine {
+                                text: "About X-Live Rust";
+                                clicked => {
+                                    root.about();
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            if JobState.running: HorizontalLayout {
-                padding: 10px;
-                spacing: 12px;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 6px;
-                    Label {
-                        text: JobState.cancelling ? "Cancelling..." : JobState.text;
-                        overflow: elide;
-                    }
-
-                    ProgressIndicator {
-                        progress: JobState.fraction;
-                    }
-                }
-
-                Button {
-                    text: "Cancel";
-                    enabled: !JobState.cancelling;
-                    clicked => {
-                        JobState.cancel();
-                    }
-                }
+            if root.tab == 0: SplitPage {
+                vertical-stretch: 1;
+            }
+            if root.tab == 0: PlayerBar {
+                vertical-stretch: 0;
+            }
+            if root.tab == 1: MergePage {
+                vertical-stretch: 1;
             }
         }
-
     }
 
     if SummaryDialog.open: SummarySheet { }
@@ -173,5 +324,8 @@ export component MainWindow inherits Window {
         if (!root.dialog-open) {
             shortcuts.focus();
         }
+    }
+    changed tab => {
+        shortcuts.focus();
     }
 }

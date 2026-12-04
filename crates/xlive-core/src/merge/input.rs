@@ -71,26 +71,6 @@ impl InputFile {
     pub fn frames(&self) -> u64 {
         self.info.frames()
     }
-
-    /// The format, and what merge does to it: `24-bit mono`, `16-bit stereo -> 24-bit`.
-    pub fn describe_format(&self) -> String {
-        let layout = match self.channels() {
-            1 => "mono",
-            _ => "stereo",
-        };
-        let format = self.info.spec.format;
-        let float = if format == SampleFormat::F32 {
-            " float"
-        } else {
-            ""
-        };
-        let change = if format == SampleFormat::I24 {
-            ""
-        } else {
-            " -> 24-bit"
-        };
-        format!("{}-bit{float} {layout}{change}", format.bits())
-    }
 }
 
 /// The last part of a path, for the user.

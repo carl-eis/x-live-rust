@@ -2,7 +2,7 @@
 
 ## 0. Progress
 
-As of 2026-12-04. Phases 0 to 9 are merged to `master`.
+As of 2026-12-04. Phases 0 to 9 are merged to `master`; Phase 10 is on `feat/new-design`.
 The latest release is v0.4.0.
 
 | Phase | State |
@@ -17,6 +17,7 @@ The latest release is v0.4.0.
 | 7. Playback | **Built and checked locally**, on a 48 kHz sound output only. Merged (PR #5) and **released in v0.2.0** on 2026-12-03, with merge still marked untested. |
 | 8. Workflow | **Built and checked locally**, except opening a project in REAPER and listening to dither. Merged (PR #6) and **released in v0.3.0** on 2026-12-04, with merge still marked untested. |
 | 9. Waveforms | **Built and checked locally**, except from an SD card and with a screen reader. Planned in `05-waveform-seek-bar.md`. Merged (PR #7) and **released in v0.4.0** on 2026-12-04, with merge still marked untested. |
+| 10. New design | **Built and checked locally**, except with a screen reader and Windows' own 150 % setting. From `designs/X-Live Rust — friendlier UI.pdf`. Not merged yet. |
 
 **Phase 0, checked:** format, clippy, the one test (logging) and the release build pass. The release
 exe opens its window; both tabs, About and Quit work; it writes its log file. The exe is 14.5 MB, and
@@ -292,6 +293,58 @@ build with the light style).
 - A marker within 4 px of a click is snapped to by Rust (`PlayerState.snap`), since Slint functions
   can't loop over a list.
 
+**Phase 10, built:** the design in `designs/X-Live Rust — friendlier UI.pdf`, except that the
+waveforms keep their drawing (§4 of `05`) and only take the new colours.
+- A header with the app's name, a switch between **Split recordings** and **Merge files**, and
+  **Keyboard shortcuts** and **Help** (Open logs folder, About) in place of the menu bar. File >
+  Quit is gone: the window's close button does the same.
+- One dark theme with an amber accent, drawn by the app's own controls in `ui/common.slint`
+  (buttons, tick boxes, switches, text fields, a drop-down, icons as `Path`s). The few standard
+  widgets left (scroll bars, the summary's text, the name dialog's field) use the dark Fluent style.
+- Split: the folder in a bar of its own, then three numbered steps side by side. **Pick
+  recordings**: cards grouped by day, untitled ones in italics, a pencil to rename and a round play
+  button that pauses the loaded one. **Name your channels**: quick names, a pill between two
+  channels to pair them as stereo, a headphone solo button, the level as a bar with "Peak -23 dB",
+  silent channels moved to a box with **Show them**, and channels past the ticked recordings
+  hidden. **Export**: the bits as four segments with a line about each, switches for the options,
+  **You'll get** with the folders and files the split makes, and the Split button, which turns into
+  the progress bar and Cancel while a job runs.
+- The player bar at the bottom: back and forward 10 s round a large play button, the recording's
+  name and date, the waveform, **Listen to**, the volume, and a close button.
+- Merge: the warning as a banner, then **Add WAV files** (rows with a drag handle, the channel, the
+  folder and format, the length, and up, down and remove), **Session details** and **Save to the SD
+  card**, and a line under the files with what the session will be.
+
+**Phase 10, checked:**
+- Unit tests for the new date texts; all tests, format and clippy pass.
+- The debug and release builds, driven through Windows UI Automation and the real mouse on the
+  example recordings, with `config.json` backed up and restored: 9 recordings in 6 day groups;
+  Play loaded King of Kings, the levels followed it ("the recording that's playing"), the seek bar
+  and the rows drew the played part in amber, and the card's button paused; two quick names filled
+  the highlighted channel; the pill paired 1 and 2, the right side showed "Right side of 01", and
+  **You'll get** said "5 files (1+2 as one stereo file), 10 silent channels left out", as in the
+  design; **Show them** put the silent rows back; a split of one recording wrote its 6 files and
+  skipped the 10 silent channels; on the Merge tab, six files went in through the file dialog, and
+  dragging the last one's handle to the top made it channel 1; the Help menu opened.
+
+**Phase 10, not checked:** Narrator, Windows' own 150 % setting, and the window at its smallest
+size (1040 × 640) beyond a look: the Export options scroll there.
+
+**Phase 10, choices made:**
+- 8-bit stays as a fourth segment of **File quality**, though the design shows three: dither still
+  mentions 8-bit, and a preset or old settings may ask for it.
+- **Stop** is gone from the player, as in the design (Home goes to the start); **Close** stays, as a
+  small cross, because closing the player gives the levels back to the first ticked recording.
+- The source is no longer typed in: **Change folder** chooses it, as in the design.
+- Pills are offered between channels 1 + 2, 3 + 4 and so on, and wherever a pair already starts,
+  so presets with a pair such as 2 + 3 still show it.
+- Quick names go to the channel whose field was clicked last, or else the first one without a name;
+  the highlighted row shows which. After a quick name, the next channel in the table is highlighted.
+- Markers on the waveform are blue now, since the played part is amber.
+- The app's own `Field` (a `TextInput`) replaces `LineEdit` in the tabs, so the fields match the
+  design. The name dialog keeps `LineEdit`, for its select-all.
+- `FlexboxLayout` (new in Slint 1.18) wraps the quick names and the silent channel numbers.
+
 **Open question:** should merge convert sample rates? The plan refuses files that don't match (§2.5).
 
 ## 1. Goal
@@ -513,8 +566,10 @@ Leave out the platform, engine, IPC, pipeline, vcam, ONVIF, audio and Discord cr
 
 ## 4. User interface
 
-One window with two tabs, following the system's light or dark theme. A bar at the bottom shows
-progress, the current file and Cancel. One job runs at a time.
+One window with two tabs, in a dark theme with an amber accent (Phase 10; the design is
+`designs/X-Live Rust — friendlier UI.pdf`, and the sketches below are the layout before it). The
+Split or Merge button shows the progress, the current file and Cancel while a job runs. One job runs
+at a time.
 
 **Split tab**
 
@@ -715,6 +770,18 @@ The plan is `05-waveform-seek-bar.md`.
 **Done when:** the core is tested, the release build is driven through the seek bar and the rows on
 the example recordings, and the waveforms of the largest one are complete within a few seconds from
 an SD card.
+
+### Phase 10: New design (built, screen reader check open)
+
+The design is `designs/X-Live Rust — friendlier UI.pdf`.
+
+1. The theme and the app's own controls, the header, and the Help menu.
+2. The Split tab as three steps, the player bar, and the texts the steps need from Rust (days,
+   quick names, silent channels, what the split makes).
+3. The Merge tab as three steps, with dragging to reorder.
+
+**Done when:** everything the old layout could do still works in the release build, driven on the
+example recordings, and the screenshots match the design.
 
 ## 6. Risks
 

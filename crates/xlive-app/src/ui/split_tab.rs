@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::thread;
 
+use chrono::{Datelike as _, Local, NaiveDate, NaiveDateTime};
 use slint::{ComponentHandle as _, Model as _, ModelRc, SharedString, VecModel};
 use xlive_core::config::SplitConfig;
 use xlive_core::sample::SampleFormat;
 use xlive_core::scene::Scene;
-use xlive_core::session::{self, FoundSession, SeLog, Session, SessionName};
+use xlive_core::session::{self, FoundSession, Session, SessionName};
 use xlive_core::split::{self, ChannelSetup, MAX_CHANNELS, SplitError, SplitReport, SplitSettings};
 
 use super::app::{App, on_ui_thread};
@@ -22,7 +23,22 @@ use super::{files, message, player};
 
 const BIT_DEPTHS: [u16; 4] = [8, 16, 24, 32];
 /// The entry above the presets, for when none is chosen.
-const NO_PRESET: &str = "(none)";
+const NO_PRESET: &str = "No preset";
+/// Names one click puts in a channel's name field.
+const QUICK_NAMES: [&str; 10] = [
+    "Vocal",
+    "Backing vocal",
+    "Keys",
+    "Acoustic",
+    "Electric",
+    "Bass",
+    "Kick",
+    "Snare",
+    "Overheads",
+    "Talkback",
+];
+/// What a session without a name is called.
+pub(super) const UNTITLED: &str = "Untitled recording";
 
 #[derive(Default)]
 pub(crate) struct SplitTab {
@@ -31,9 +47,14 @@ pub(crate) struct SplitTab {
     folders: RefCell<Vec<PathBuf>>,
     /// The channel count of each row in `sessions`, or 0 if it is damaged.
     channel_counts: RefCell<Vec<u16>>,
+    /// The date and time of each row in `sessions`, if it is known.
+    times: RefCell<Vec<Option<NaiveDateTime>>>,
     pub(super) channels: Rc<VecModel<ChannelRow>>,
     /// Counts scans, so that the result of an outdated one is ignored.
     scan: Cell<u64>,
+    /// The user chose the channel quick names go to, by clicking its name field or a quick name.
+    /// Otherwise they go to the first channel without a name.
+    name_target_chosen: Cell<bool>,
     pub(super) levels: RefCell<LevelsState>,
     pub(super) overview: RefCell<OverviewState>,
 }
@@ -105,14 +126,24 @@ impl SplitTab {
             .unwrap_or(0)
     }
 
-    /// The session's date, time and name as the list shows them.
+    /// The session's name, or for one without a name, its date and time.
     pub(super) fn title_of(&self, folder: &Path) -> String {
-        let row = self.row_of(folder).and_then(|i| self.sessions.row_data(i));
-        match row {
-            Some(row) if row.name.is_empty() => row.title.into(),
-            Some(row) => format!("{} {}", row.title, row.name),
-            None => folder.display().to_string(),
+        let index = self.row_of(folder);
+        let row = index.and_then(|i| self.sessions.row_data(i));
+        let time = index.and_then(|i| self.times.borrow().get(i).copied().flatten());
+        match (row, time) {
+            (Some(row), _) if !row.name.is_empty() => row.name.into(),
+            (Some(_), Some(time)) => format!("{UNTITLED} of {}", short_date(time)),
+            (Some(row), None) => row.title.into(),
+            (None, _) => folder.display().to_string(),
         }
+    }
+
+    /// The channel count of the session in `folder`, if it is listed and not damaged.
+    pub(super) fn channels_of(&self, folder: &Path) -> Option<usize> {
+        let index = self.row_of(folder)?;
+        let count = self.channel_counts.borrow().get(index).copied()?;
+        (count > 0).then_some(usize::from(count))
     }
 
     fn selected_folders(&self) -> Vec<PathBuf> {
@@ -131,6 +162,8 @@ pub(crate) fn connect(app: &Rc<App>, ui: &MainWindow) {
     state.set_channels(ModelRc::from(app.split.channels.clone()));
     let depths: Vec<SharedString> = BIT_DEPTHS.iter().map(|b| b.to_string().into()).collect();
     state.set_bit_depths(ModelRc::new(VecModel::from(depths)));
+    let quick: Vec<SharedString> = QUICK_NAMES.iter().map(|&name| name.into()).collect();
+    state.set_quick_names(ModelRc::new(VecModel::from(quick)));
     restore(app, &state);
 
     /// A callback that gets the app, and the window's arguments if there are any.
@@ -164,6 +197,16 @@ pub(crate) fn connect(app: &Rc<App>, ui: &MainWindow) {
         app.split.update_right_sides();
         channels_changed(&app);
     });
+    on!(on_set_stereo, |app, number, stereo| {
+        set_stereo(&app, number, stereo)
+    });
+    on!(on_quick_name, |app, name| quick_name(&app, &name));
+    on!(on_name_focused, |app, number| {
+        if let Some(ui) = app.ui() {
+            ui.global::<SplitState>().set_name_target(number);
+            app.split.name_target_chosen.set(true);
+        }
+    });
     on!(on_select_channels, |app, extract| {
         let mut channels = app.split.channel_setup();
         for channel in &mut channels {
@@ -186,10 +229,12 @@ pub(crate) fn connect(app: &Rc<App>, ui: &MainWindow) {
         let folder = app.split.folders.borrow().get(index).cloned();
         if let (Some(folder), Some(row)) = (folder, app.split.sessions.row_data(index)) {
             let title = match row.name.as_str() {
-                "" => row.title,
-                name => format!("{}   {name}", row.title).into(),
+                "" => UNTITLED.into(),
+                _ => row.name,
             };
-            player::load(&app, folder, title);
+            let time = app.split.times.borrow().get(index).copied().flatten();
+            let subtitle = time.map(short_date).unwrap_or_default();
+            player::load(&app, folder, title, subtitle.into());
         }
     });
 
@@ -200,6 +245,73 @@ pub(crate) fn connect(app: &Rc<App>, ui: &MainWindow) {
 fn channels_changed(app: &App) {
     player::channels_changed(app);
     levels::show(app);
+}
+
+/// Pairs the channel `number` (from 1) with the next one as one stereo file, or splits the pair.
+fn set_stereo(app: &App, number: i32, stereo: bool) {
+    let Some(index) = usize::try_from(number - 1).ok() else {
+        return;
+    };
+    let Some(mut row) = app.split.channels.row_data(index) else {
+        return;
+    };
+    row.stereo = stereo;
+    app.split.channels.set_row_data(index, row);
+    app.split.update_right_sides();
+    channels_changed(app);
+}
+
+/// Whether the row of a channel is in the table and has a name field that counts.
+fn nameable(row: &ChannelRow, show_silent: bool) -> bool {
+    row.extract && !row.right_side && row.recorded && (show_silent || !row.silent)
+}
+
+/// Puts `name` in the name field of the channel quick names go to, then moves on to the next
+/// channel.
+fn quick_name(app: &App, name: &str) {
+    let Some(ui) = app.ui() else { return };
+    let state = ui.global::<SplitState>();
+    let show_silent = state.get_show_silent();
+    let rows: Vec<ChannelRow> = app.split.channels.iter().collect();
+    let target = usize::try_from(state.get_name_target() - 1)
+        .ok()
+        .filter(|&i| rows.get(i).is_some_and(|row| nameable(row, show_silent)))
+        .or_else(|| rows.iter().position(|row| nameable(row, show_silent)));
+    let Some(target) = target else { return };
+    let mut row = rows[target].clone();
+    row.name = name.into();
+    app.split.channels.set_row_data(target, row);
+    let next = rows
+        .iter()
+        .enumerate()
+        .skip(target + 1)
+        .find(|(_, row)| nameable(row, show_silent))
+        .map_or(target, |(index, _)| index);
+    state.set_name_target(next as i32 + 1);
+    app.split.name_target_chosen.set(true);
+    channels_changed(app);
+}
+
+/// Makes quick names go to a channel in the table: the one the user chose if it is still there, or
+/// else the first one without a name.
+pub(super) fn check_name_target(app: &App) {
+    let Some(ui) = app.ui() else { return };
+    let state = ui.global::<SplitState>();
+    let show_silent = state.get_show_silent();
+    let current = usize::try_from(state.get_name_target() - 1).ok();
+    let valid = current
+        .and_then(|i| app.split.channels.row_data(i))
+        .is_some_and(|row| nameable(&row, show_silent));
+    if valid && app.split.name_target_chosen.get() {
+        return;
+    }
+    app.split.name_target_chosen.set(false);
+    let rows: Vec<ChannelRow> = app.split.channels.iter().collect();
+    let target = rows
+        .iter()
+        .position(|row| nameable(row, show_silent) && row.name.trim().is_empty())
+        .or_else(|| rows.iter().position(|row| nameable(row, show_silent)));
+    state.set_name_target(target.map_or(0, |i| i as i32 + 1));
 }
 
 // ----- Settings and presets -----
@@ -389,7 +501,7 @@ fn scan(app: &Rc<App>) {
         );
         return;
     }
-    show_sessions(app, &[], "Looking for sessions...");
+    show_sessions(app, &[], "Looking for recordings...");
     thread::spawn(move || {
         let result = session::scan(Path::new(&source));
         on_ui_thread(move |app| {
@@ -397,7 +509,7 @@ fn scan(app: &Rc<App>) {
                 return;
             }
             match result {
-                Ok(found) => show_sessions(app, &found, "There are no X-Live sessions here."),
+                Ok(found) => show_sessions(app, &found, "There are no X-Live recordings here."),
                 Err(e) => show_sessions(app, &[], &format!("Could not read this folder: {e}")),
             }
         });
@@ -405,16 +517,38 @@ fn scan(app: &Rc<App>) {
 }
 
 fn show_sessions(app: &App, found: &[FoundSession], empty_text: &str) {
-    let rows: Vec<_> = found.iter().map(session_row).collect();
+    let times: Vec<_> = found
+        .iter()
+        .map(|f| f.session.as_ref().ok().and_then(|s| s.log.id.datetime()))
+        .collect();
+    let mut rows: Vec<_> = found.iter().map(session_row).collect();
+    // The day above the first session of each day.
+    let mut day = None;
+    for (row, time) in rows.iter_mut().zip(&times) {
+        let this = time.map(|t| t.date());
+        if this.is_some() && this != day {
+            row.heading = day_heading(this.unwrap_or_default()).into();
+        }
+        day = this.or(day);
+    }
+    let usable = rows.iter().filter(|row| row.usable).count();
     app.split.sessions.set_vec(rows);
+    *app.split.times.borrow_mut() = times;
     *app.split.folders.borrow_mut() = found.iter().map(|f| f.folder.clone()).collect();
     *app.split.channel_counts.borrow_mut() = found
         .iter()
         .map(|f| f.session.as_ref().map_or(0, |s| s.log.channels))
         .collect();
     if let Some(ui) = app.ui() {
-        ui.global::<SplitState>()
-            .set_sessions_text(empty_text.into());
+        let state = ui.global::<SplitState>();
+        state.set_sessions_text(empty_text.into());
+        state.set_usable_count(usable as i32);
+        let found_text = match found.len() {
+            0 => String::new(),
+            1 => "1 recording found".to_owned(),
+            count => format!("{count} recordings found"),
+        };
+        state.set_found_text(found_text.into());
     }
     count_selected(app);
     player::show_session_index(app);
@@ -426,9 +560,10 @@ fn session_row(found: &FoundSession) -> SessionRow {
         Ok(session) => SessionRow {
             selected: true,
             usable: true,
-            title: session_time(&session.log).into(),
+            title: split::session_title(&session.log, ":").into(),
             name: session.log.name.to_string().into(),
             details: session_details(session).into(),
+            heading: SharedString::new(),
         },
         Err(e) => {
             let name = found.folder.file_name().unwrap_or_default();
@@ -438,44 +573,52 @@ fn session_row(found: &FoundSession) -> SessionRow {
                 title: name.to_string_lossy().as_ref().into(),
                 name: SharedString::new(),
                 details: format!("Damaged: {e}").into(),
+                heading: SharedString::new(),
             }
         }
     }
 }
 
-/// Date and time, without the name, which has its own place in the list.
-fn session_time(log: &SeLog) -> String {
-    let unnamed = SeLog {
-        name: SessionName::default(),
-        ..log.clone()
-    };
-    split::session_title(&unnamed, ":")
-}
-
+/// `09:27 · 0:44 · 16 channels`, then the markers and takes if there are any.
 fn session_details(session: &Session) -> String {
     let log = &session.log;
-    let takes = match session.takes.len() {
-        1 => String::new(),
-        count => format!(", {count} takes"),
-    };
-    let markers = match log.markers.len() {
-        0 => String::new(),
-        1 => ", 1 marker".to_owned(),
-        count => format!(", {count} markers"),
-    };
-    format!(
-        "{} ch, {} kHz, {}{takes}{markers}",
-        log.channels,
-        f64::from(log.sample_rate) / 1000.0,
-        duration(log.frames / log.sample_rate),
-    )
+    let mut parts = Vec::with_capacity(5);
+    if let Some(time) = log.id.datetime() {
+        parts.push(time.format("%H:%M").to_string());
+    }
+    parts.push(duration(log.frames / log.sample_rate));
+    parts.push(format!("{} channels", log.channels));
+    match log.markers.len() {
+        0 => {}
+        1 => parts.push("1 marker".to_owned()),
+        count => parts.push(format!("{count} markers")),
+    }
+    if session.takes.len() > 1 {
+        parts.push(format!("{} takes", session.takes.len()));
+    }
+    parts.join(" · ")
 }
 
-/// `mm:ss`, or `h:mm:ss` from an hour.
+/// `SUNDAY 9 AUGUST`, with the year if it isn't this year.
+fn day_heading(date: NaiveDate) -> String {
+    let format = if date.year() == Local::now().year() {
+        "%A %-d %B"
+    } else {
+        "%A %-d %B %Y"
+    };
+    date.format(format).to_string().to_uppercase()
+}
+
+/// `Sun 9 Aug · 09:27`.
+pub(super) fn short_date(time: NaiveDateTime) -> String {
+    time.format("%a %-d %b · %H:%M").to_string()
+}
+
+/// `m:ss`, or `h:mm:ss` from an hour.
 pub(super) fn duration(seconds: u32) -> String {
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     if hours == 0 {
-        format!("{minutes:02}:{seconds:02}")
+        format!("{minutes}:{seconds:02}")
     } else {
         format!("{hours}:{minutes:02}:{seconds:02}")
     }
@@ -488,6 +631,12 @@ fn count_selected(app: &App) {
     }
 }
 
+/// The number of ticked sessions.
+pub(super) fn selected_count(app: &App) -> usize {
+    let rows = app.split.sessions.iter();
+    rows.filter(|row| row.selected && row.usable).count()
+}
+
 fn ask_new_name(app: &Rc<App>, index: i32) {
     let index = index as usize;
     let folder = app.split.folders.borrow().get(index).cloned();
@@ -495,7 +644,7 @@ fn ask_new_name(app: &Rc<App>, index: i32) {
         return;
     };
     let text = format!(
-        "New name for the session of {}: at most 16 characters, or empty for no name.",
+        "New name for the recording of {}: at most 16 characters, or empty for no name.",
         row.title
     );
     let me = Rc::downgrade(app);
@@ -509,19 +658,19 @@ fn ask_new_name(app: &Rc<App>, index: i32) {
             file.display()
         );
         let (me, folder) = (me.clone(), folder.clone());
-        message::ask(&app, "Rename session", &question, move || {
+        message::ask(&app, "Rename recording", &question, move || {
             if let Some(app) = me.upgrade() {
                 rename(&app, &folder, name);
             }
         });
     };
-    message::ask_name(app, "Rename session", &text, &row.name, check, done);
+    message::ask_name(app, "Rename recording", &text, &row.name, check, done);
 }
 
 fn rename(app: &App, folder: &Path, name: SessionName) {
     if let Err(e) = session::rename(folder, name) {
         tracing::warn!(folder = %folder.display(), error = %e, "session not renamed");
-        message::inform(app, "Rename session", &format!("Not renamed: {e}"));
+        message::inform(app, "Rename recording", &format!("Not renamed: {e}"));
         return;
     }
     tracing::info!(folder = %folder.display(), %name, "session renamed");
@@ -531,7 +680,13 @@ fn rename(app: &App, folder: &Path, name: SessionName) {
         && let Some(mut row) = app.split.sessions.row_data(index)
     {
         row.name = name.to_string().into();
+        let time = app.split.times.borrow().get(index).copied().flatten();
+        if let Some(time) = time {
+            let title = format!("{} {name}", time.format("%Y-%m-%d %H:%M:%S"));
+            row.title = title.trim_end().into();
+        }
         app.split.sessions.set_row_data(index, row);
+        levels::show(app);
     }
 }
 
@@ -698,8 +853,21 @@ mod tests {
 
     #[test]
     fn durations() {
-        assert_eq!(duration(44), "00:44");
+        assert_eq!(duration(44), "0:44");
+        assert_eq!(duration(605), "10:05");
         assert_eq!(duration(3599), "59:59");
         assert_eq!(duration(3 * 3600 + 65), "3:01:05");
+    }
+
+    #[test]
+    fn dates() {
+        let time = NaiveDate::from_ymd_opt(2020, 8, 9)
+            .and_then(|date| date.and_hms_opt(9, 27, 12))
+            .expect("a valid date");
+        assert_eq!(short_date(time), "Sun 9 Aug · 09:27");
+        // Not this year, so with the year.
+        assert_eq!(day_heading(time.date()), "SUNDAY 9 AUGUST 2020");
+        let today = Local::now().date_naive();
+        assert!(!day_heading(today).contains(&today.year().to_string()));
     }
 }

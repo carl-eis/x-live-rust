@@ -5,15 +5,15 @@
 //! scan (`overview.rs`) reads a part of it, and playing it raises the levels to what was heard.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use slint::{ComponentHandle as _, Model as _};
+use slint::{ComponentHandle as _, Model as _, ModelRc, SharedString, VecModel};
 use xlive_core::playback::Levels;
 use xlive_core::sample::peak_dbfs;
 use xlive_core::split;
 
 use super::app::App;
-use super::generated::SplitState;
+use super::generated::{ChannelRow, SplitState};
 use super::{overview, player, split_tab};
 
 /// The lowest level the meters show.
@@ -134,17 +134,137 @@ pub(crate) fn show(app: &App) {
         }
     }
 
-    let text = match (&state.shown, levels) {
-        (None, _) => String::new(),
-        (Some(folder), None) => format!("Reading the levels of {}...", app.split.title_of(folder)),
-        (Some(_), Some(levels)) if levels.peaks.is_empty() => String::new(),
-        (Some(folder), Some(levels)) if levels.complete => {
-            format!("Levels of {}.", app.split.title_of(folder))
-        }
-        (Some(folder), Some(_)) => format!(
-            "Levels of {}, from a quick scan (and what was played): the real peaks may be higher.",
-            app.split.title_of(folder)
-        ),
+    let complete = levels.is_some_and(|levels| levels.complete);
+    let known = !peaks.is_empty();
+    let shown = state.shown.clone();
+    drop(state);
+    describe(
+        app,
+        &split_state,
+        shown.as_deref(),
+        known,
+        complete,
+        recorded,
+    );
+    split_tab::check_name_target(app);
+}
+
+/// The texts around the channel table: where the levels come from, which channels are silent or
+/// hidden, and what the split makes.
+fn describe(
+    app: &App,
+    state: &SplitState<'_>,
+    shown: Option<&Path>,
+    known: bool,
+    complete: bool,
+    recorded: usize,
+) {
+    let rows: Vec<ChannelRow> = app.split.channels.iter().collect();
+    let in_table: Vec<&ChannelRow> = rows.iter().filter(|row| row.recorded).collect();
+    let silent: Vec<SharedString> = in_table
+        .iter()
+        .filter(|row| row.silent)
+        .map(|row| format!("{:02}", row.number).into())
+        .collect();
+    let heading = if silent.is_empty() && !known {
+        plural(in_table.len(), "channel")
+    } else {
+        format!(
+            "{} with sound",
+            plural(in_table.len() - silent.len(), "channel")
+        )
     };
-    split_state.set_levels_text(text.into());
+    state.set_channels_heading(heading.into());
+    state.set_silent_numbers(ModelRc::new(VecModel::from(silent)));
+
+    let (name, reason) = match shown {
+        Some(folder) => {
+            let reason = if player::loaded_folder(app).as_deref() == Some(folder) {
+                "the recording that's playing"
+            } else {
+                "the first ticked recording"
+            };
+            (app.split.title_of(folder), reason)
+        }
+        None => (String::new(), ""),
+    };
+    state.set_levels_name(name.into());
+    state.set_levels_reason(reason.into());
+
+    let selected = split_tab::selected_count(app);
+    let mut note = Vec::new();
+    if recorded > 0 && recorded < rows.len() {
+        let these = if selected == 1 {
+            "This recording has"
+        } else {
+            "These recordings have"
+        };
+        note.push(format!(
+            "{these} {recorded} channels, so {}–{} are hidden.",
+            recorded + 1,
+            rows.len()
+        ));
+    }
+    if shown.is_some() && !known {
+        note.push("Reading the levels...".to_owned());
+    } else if shown.is_some() && !complete {
+        note.push(
+            "Levels come from a quick scan, so real peaks can be a little higher.".to_owned(),
+        );
+    }
+    state.set_channels_note(note.join(" ").into());
+
+    let title = match selected {
+        0 => String::new(),
+        1 => "1 folder, for the recording".to_owned(),
+        count => format!("{count} folders, one per recording"),
+    };
+    state.set_outcome_title(title.into());
+    let text = match shown {
+        Some(folder) if selected > 0 => outcome(app, folder, &rows),
+        _ => String::new(),
+    };
+    state.set_outcome_text(text.into());
+}
+
+/// `King of Kings: 5 files (1+2 as one stereo file), 10 silent channels left out`.
+fn outcome(app: &App, folder: &Path, rows: &[ChannelRow]) -> String {
+    let count = app.split.channels_of(folder).unwrap_or(0).min(rows.len());
+    let rows = &rows[..count];
+    let mut files = 0;
+    let mut pairs = Vec::new();
+    let mut silent = 0;
+    for (index, row) in rows.iter().enumerate() {
+        if !row.extract || row.right_side {
+            continue;
+        }
+        let pair = row.stereo && index + 1 < count;
+        if row.silent {
+            silent += if pair { 2 } else { 1 };
+            continue;
+        }
+        files += 1;
+        if pair {
+            pairs.push(format!("{}+{}", row.number, row.number + 1));
+        }
+    }
+    let mut text = format!("{}: {}", app.split.title_of(folder), plural(files, "file"));
+    match pairs.len() {
+        0 => {}
+        1 => text.push_str(&format!(" ({} as one stereo file)", pairs[0])),
+        _ => text.push_str(&format!(" ({} as stereo files)", pairs.join(", "))),
+    }
+    if silent > 0 {
+        text.push_str(&format!(", {} left out", plural(silent, "silent channel")));
+    }
+    text
+}
+
+/// `1 file`, `5 files`.
+fn plural(count: usize, what: &str) -> String {
+    if count == 1 {
+        format!("1 {what}")
+    } else {
+        format!("{count} {what}s")
+    }
 }

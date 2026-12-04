@@ -262,9 +262,9 @@ fn connect_menu(app: &Rc<App>, ui: &MainWindow) {
         }
     });
     let me = Rc::downgrade(app);
-    ui.on_quit(move || {
-        if me.upgrade().is_none_or(|app| app.request_quit()) {
-            quit();
+    ui.on_shortcuts(move || {
+        if let Some(app) = me.upgrade() {
+            message::inform(&app, "Keyboard shortcuts", SHORTCUTS);
         }
     });
     let me = Rc::downgrade(app);
@@ -308,20 +308,25 @@ pub(crate) fn open_folder(folder: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The keys, for the Keyboard shortcuts button.
+const SHORTCUTS: &str = "Space: play or pause\n\
+     Up and Down: solo the channel above or below\n\
+     Left and Right: move 5 s, when the seek bar has the focus\n\
+     Home and End: go to the start or the end, when the seek bar has the focus\n\
+     Ctrl+O: choose the recordings folder (Split) or add files (Merge)\n\
+     F5: read the recordings folder again\n\
+     Ctrl+Enter: split or merge\n\
+     Esc: close a dialog\n\n\
+     Keys go to a text field first while you type in it, so Space, Up and Down only work \
+     outside text fields.";
+
 fn about(app: &App) {
     message::inform(
         app,
         &format!("About {APP_DISPLAY_NAME}"),
         &format!(
             "{APP_DISPLAY_NAME} {}\n\n\
-             Splits and merges X-Live multitrack sessions.\n\n\
-             Keyboard shortcuts:\n\
-             Space: play or pause\n\
-             Up and Down: solo the channel above or below\n\
-             Ctrl+O: choose the source (Split) or add files (Merge)\n\
-             F5: read the source again\n\
-             Ctrl+Enter: split or merge\n\
-             Esc: close a dialog\n\n\
+             Splits and merges X-Live multitrack recordings.\n\n\
              Based on X32Xlive_Wav and X32Wav_Xlive by Patrick-Gilles Maillot.\n\
              Interface made with Slint (https://slint.dev).\n\n\
              Free software under the GNU GPL, version 3 or later, with no warranty.",

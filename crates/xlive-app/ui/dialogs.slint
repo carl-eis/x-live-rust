@@ -1,8 +1,8 @@
 // Dialogs, drawn as sheets over the main window. Each has a global with its state and callbacks,
 // handled by the Rust code in src/ui/.
 
-import { Button, LineEdit, TextEdit } from "std-widgets.slint";
-import { ErrorText, Label, Sheet } from "common.slint";
+import { LineEdit, TextEdit } from "std-widgets.slint";
+import { AppButton, ErrorText, Label, Sheet } from "common.slint";
 
 // ----- A message or a question -----
 
@@ -34,28 +34,28 @@ export component MessageSheet inherits Sheet {
     HorizontalLayout {
         alignment: end;
         spacing: 8px;
-        if MessageDialog.question: Button {
+        if MessageDialog.question: AppButton {
+            kind: "primary";
             text: MessageDialog.yes-text;
-            primary: true;
             clicked => {
                 MessageDialog.answer(1);
             }
         }
-        if MessageDialog.question: Button {
+        if MessageDialog.question: AppButton {
             text: MessageDialog.no-text;
             clicked => {
                 MessageDialog.answer(0);
             }
         }
-        if MessageDialog.question && MessageDialog.can-cancel: Button {
+        if MessageDialog.question && MessageDialog.can-cancel: AppButton {
             text: "Cancel";
             clicked => {
                 MessageDialog.answer(-1);
             }
         }
-        if !MessageDialog.question: Button {
+        if !MessageDialog.question: AppButton {
+            kind: "primary";
             text: "OK";
-            primary: true;
             clicked => {
                 MessageDialog.answer(1);
             }
@@ -103,15 +103,15 @@ export component NameSheet inherits Sheet {
     HorizontalLayout {
         alignment: end;
         spacing: 8px;
-        Button {
+        AppButton {
+            kind: "primary";
             text: "OK";
-            primary: true;
             clicked => {
                 NameDialog.ok();
             }
         }
 
-        Button {
+        AppButton {
             text: "Cancel";
             clicked => {
                 NameDialog.cancel();
@@ -153,16 +153,16 @@ export component SummarySheet inherits Sheet {
     HorizontalLayout {
         alignment: end;
         spacing: 8px;
-        Button {
+        AppButton {
             text: "Open output folder";
             clicked => {
                 SummaryDialog.open-output();
             }
         }
 
-        Button {
+        AppButton {
+            kind: "primary";
             text: "Close";
-            primary: true;
             clicked => {
                 SummaryDialog.open = false;
             }

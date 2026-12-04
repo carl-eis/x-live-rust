@@ -6,11 +6,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use slint::{ComponentHandle as _, ModelRc, VecModel};
+use slint::{ComponentHandle as _, ModelRc, SharedString, VecModel};
 use xlive_core::markers;
 use xlive_core::merge::{
     self, InputFile, MergeError, MergePlan, MergeReport, MergeSettings, channel_range,
 };
+use xlive_core::sample::SampleFormat;
 use xlive_core::session::SessionName;
 use xlive_core::split::MAX_CHANNELS;
 use xlive_core::wav::MAX_TAKE_BYTES;
@@ -75,6 +76,12 @@ pub(crate) fn connect(app: &Rc<App>, ui: &MainWindow) {
     on!(on_move_up, |app| edit_list(&app, Edit::Up));
     on!(on_move_down, |app| edit_list(&app, Edit::Down));
     on!(on_clear, |app| edit_list(&app, Edit::Clear));
+    let me = Rc::downgrade(app);
+    state.on_move_file(move |from, to| {
+        if let Some(app) = me.upgrade() {
+            move_file(&app, from, to);
+        }
+    });
     on!(on_load_markers, |app| load_markers(&app));
     on!(on_browse_output, |app| browse_output(&app));
     on!(on_edited, |app| update(&app));
@@ -164,6 +171,23 @@ fn edit_list(app: &App, edit: Edit) {
     state.set_current(selected.map_or(-1, |i| i as i32));
 }
 
+/// Moves the file at `from` to `to`, for dragging.
+fn move_file(app: &App, from: i32, to: i32) {
+    let Some(ui) = app.ui() else { return };
+    let mut files = app.merge.files.borrow_mut();
+    let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
+        return;
+    };
+    if from >= files.len() || to >= files.len() || from == to {
+        return;
+    }
+    let entry = files.remove(from);
+    files.insert(to, entry);
+    drop(files);
+    update(app);
+    ui.global::<MergeState>().set_current(to as i32);
+}
+
 /// Shows the files, the session they make, and why Merge can't start, if it can't.
 fn update(app: &App) {
     let Some(ui) = app.ui() else { return };
@@ -183,7 +207,7 @@ fn update(app: &App) {
                     return MergeRow {
                         channels: "-".into(),
                         file: name.into(),
-                        note: format!("Can't be used: {reason}").into(),
+                        format: format!("Can't be used: {reason}").into(),
                         usable: false,
                         ..MergeRow::default()
                     };
@@ -209,7 +233,8 @@ fn update(app: &App) {
             MergeRow {
                 channels: channels.into(),
                 file: name.into(),
-                format: input.describe_format().into(),
+                folder: folder_name(&entry.path).into(),
+                format: describe_format(input).into(),
                 length: length.into(),
                 note: note.into(),
                 usable: true,
@@ -218,11 +243,14 @@ fn update(app: &App) {
         .collect();
     app.merge.rows.set_vec(rows);
 
-    let summary = match &plan {
-        Some(plan) if inputs.len() == files.len() => describe(plan),
-        _ => String::new(),
+    let (lead, channels, facts) = match &plan {
+        Some(plan) if inputs.len() == files.len() => describe(plan, files.len()),
+        _ => Default::default(),
     };
-    state.set_summary(summary.into());
+    state.set_summary_lead(lead.into());
+    state.set_summary_channels(channels.into());
+    let facts: Vec<SharedString> = facts.into_iter().map(Into::into).collect();
+    state.set_summary_facts(ModelRc::new(VecModel::from(facts)));
     drop(files);
     show_problem(&state, ready(app, &state).err());
 }
@@ -237,27 +265,64 @@ fn show_problem(state: &MergeState<'_>, problem: Option<NotReady>) {
     state.set_problem_is_error(error);
 }
 
-/// `Session: 8 channels (5 used, 6-8 silent), 48 kHz, 03:12, 1 take`.
-fn describe(plan: &MergePlan) -> String {
+/// `6 files`, `→ channels 1–6`, and `Length 0:33`, `48 kHz`, then the silent channels and the
+/// takes if there are any.
+fn describe(plan: &MergePlan, files: usize) -> (String, String, Vec<String>) {
+    let lead = match files {
+        1 => "1 file".to_owned(),
+        count => format!("{count} files"),
+    };
+    let channels = match plan.used_channels {
+        1 => "→ channel 1".to_owned(),
+        used => format!("→ channels {}", dash(&channel_range(0, used))),
+    };
+    let mut facts = vec![
+        format!("Length {}", duration(plan.frames / plan.sample_rate)),
+        format!("{} kHz", f64::from(plan.sample_rate) / 1000.0),
+    ];
     let silent = usize::from(plan.channels) - plan.used_channels;
-    let used = match silent {
-        0 => String::new(),
-        _ => format!(
-            " ({} used, {} silent)",
-            plan.used_channels,
-            channel_range(plan.used_channels, silent)
-        ),
+    if silent > 0 {
+        facts.push(format!(
+            "{}-channel session, {} silent",
+            plan.channels,
+            dash(&channel_range(plan.used_channels, silent))
+        ));
+    }
+    if plan.takes.len() > 1 {
+        facts.push(format!("{} takes", plan.takes.len()));
+    }
+    (lead, channels, facts)
+}
+
+/// A range such as `1-6` with an en dash.
+fn dash(range: &str) -> String {
+    range.replace('-', "–")
+}
+
+/// `Mono · 24-bit · 48 kHz`, and `→ 24-bit` if it is converted.
+fn describe_format(input: &InputFile) -> String {
+    let layout = match input.channels() {
+        1 => "Mono",
+        _ => "Stereo",
     };
-    let takes = match plan.takes.len() {
-        1 => "1 take".to_owned(),
-        count => format!("{count} takes"),
+    let format = input.info.spec.format;
+    let float = if format == SampleFormat::F32 {
+        " float"
+    } else {
+        ""
     };
-    format!(
-        "Session: {} channels{used}, {} kHz, {}, {takes}",
-        plan.channels,
-        f64::from(plan.sample_rate) / 1000.0,
-        duration(plan.frames / plan.sample_rate),
-    )
+    let rate = f64::from(input.info.spec.sample_rate) / 1000.0;
+    let mut text = format!("{layout} · {}-bit{float} · {rate} kHz", format.bits());
+    if format != SampleFormat::I24 {
+        text.push_str(" → 24-bit");
+    }
+    text
+}
+
+/// The name of the folder a file is in.
+fn folder_name(path: &Path) -> String {
+    let folder = path.parent().and_then(Path::file_name);
+    folder.map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
 /// The settings from the tab, or what to do before Merge can start.
