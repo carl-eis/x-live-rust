@@ -2,8 +2,7 @@
 
 ## 0. Progress
 
-As of 2026-12-04. Phases 0 to 7 are merged to `master`. The latest release is v0.2.0. Phase 8 is on
-the branch `feat/workflow-improvements`.
+As of 2026-12-04. Phases 0 to 8 are merged to `master`. The latest release is v0.3.0.
 
 | Phase | State |
 |---|---|
@@ -15,7 +14,7 @@ the branch `feat/workflow-improvements`.
 | 5. Merge | **Built and checked locally. Not done:** the X32 hasn't loaded a merged session yet. |
 | 6. Console checks and release | **v0.1.0 released** on 2026-12-03, with merge marked untested. **Not done:** every console check (`02-console-checks.md`). |
 | 7. Playback | **Built and checked locally**, on a 48 kHz sound output only. Merged (PR #5) and **released in v0.2.0** on 2026-12-03, with merge still marked untested. |
-| 8. Workflow | **Built and checked locally**, except opening a project in REAPER and listening to dither. Not yet merged. |
+| 8. Workflow | **Built and checked locally**, except opening a project in REAPER and listening to dither. Merged (PR #6) and **released in v0.3.0** on 2026-12-04, with merge still marked untested. |
 
 **Phase 0, checked:** format, clippy, the one test (logging) and the release build pass. The release
 exe opens its window; both tabs, About and Quit work; it writes its log file. The exe is 14.5 MB, and
@@ -214,6 +213,9 @@ two channels, unplugging the output while playing, dragging the seek bar with th
   -98 dBFS). Solo by click and by Up and Down; Space paused. Ctrl+Enter split one session with a
   REAPER project, and Esc closed the summary. On the Merge tab, Ctrl+O added six files through the
   file dialog, the rows were striped, and Down moved the selection. The window at its minimum size.
+
+**Phase 8, released:** `v0.3.0` (2026-12-04), at the merge of PR #6. You again chose to release
+before any console check, so the release notes say that merged sessions are untested on a console.
 
 **Phase 8, not checked:** opening a project in REAPER (it isn't installed here), listening to
 dithered output, the level scan from an SD card, and a screen reader.
