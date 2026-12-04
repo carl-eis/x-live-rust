@@ -801,11 +801,15 @@ component ChannelPanel inherits Panel {
                                 }
                             }
 
+                            // Only as wide as it needs: the name and the waveform take the rest.
                             HorizontalLayout {
+                                horizontal-stretch: 0;
                                 spacing: 2px;
                                 VerticalLayout {
                                     alignment: center;
+                                    horizontal-stretch: 0;
                                     Chip {
+                                        horizontal-stretch: 0;
                                         text: Format.two(row.number);
                                         font-size: 12px;
                                         height: 28px;
@@ -816,6 +820,7 @@ component ChannelPanel inherits Panel {
                                 // Room for the chain on every row, so the names line up.
                                 VerticalLayout {
                                     alignment: center;
+                                    horizontal-stretch: 0;
                                     width: 26px;
                                     if !row.right-side && (mod(row.number, 2) == 1 || row.stereo)
                                         && index + 1 < SplitState.channels.length
