@@ -16,6 +16,9 @@ export component MainWindow inherits Window {
     callback quit();
     callback open-logs();
     callback about();
+    // 0 for Split, 1 for Merge.
+    in-out property <int> tab;
+    property <bool> dialog-open: SummaryDialog.open || NameDialog.open || MessageDialog.open;
 
     title: "X-Live Rust";
     preferred-width: 980px;
@@ -53,47 +56,122 @@ export component MainWindow inherits Window {
         }
     }
 
-    VerticalLayout {
-        TabWidget {
-            Tab {
-                title: "Split";
-                SplitPage { }
-            }
-
-            Tab {
-                title: "Merge";
-                MergePage { }
+    // Keyboard shortcuts. Keys go to the focused control first, so typing in a field isn't
+    // taken away; what it doesn't use comes here. The dialogs have their own keys.
+    shortcuts := FocusScope {
+        KeyBinding {
+            keys: @keys(Space);
+            enabled: root.tab == 0 && PlayerState.loaded && !root.dialog-open;
+            activated => {
+                PlayerState.play-pause();
             }
         }
 
-        if JobState.running: HorizontalLayout {
-            padding: 10px;
-            spacing: 12px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 6px;
-                Label {
-                    text: JobState.cancelling ? "Cancelling..." : JobState.text;
-                    overflow: elide;
-                }
-
-                ProgressIndicator {
-                    progress: JobState.fraction;
-                }
+        KeyBinding {
+            keys: @keys(UpArrow);
+            enabled: root.tab == 0 && PlayerState.loaded && !root.dialog-open;
+            activated => {
+                PlayerState.move-solo(-1);
             }
+        }
 
-            Button {
-                text: "Cancel";
-                enabled: !JobState.cancelling;
-                clicked => {
-                    JobState.cancel();
+        KeyBinding {
+            keys: @keys(DownArrow);
+            enabled: root.tab == 0 && PlayerState.loaded && !root.dialog-open;
+            activated => {
+                PlayerState.move-solo(1);
+            }
+        }
+
+        KeyBinding {
+            keys: @keys(Control + O);
+            enabled: !root.dialog-open && !JobState.running;
+            activated => {
+                if (root.tab == 0) {
+                    SplitState.browse-source();
+                } else {
+                    MergeState.add-files();
                 }
             }
         }
+
+        KeyBinding {
+            keys: @keys(F5);
+            enabled: root.tab == 0 && !root.dialog-open;
+            activated => {
+                SplitState.scan();
+            }
+        }
+
+        KeyBinding {
+            keys: @keys(Control + Return);
+            enabled: !root.dialog-open && !JobState.running;
+            activated => {
+                if (root.tab == 0) {
+                    if (SplitState.selected-count > 0) {
+                        SplitState.split();
+                    }
+                } else if (MergeState.problem == "") {
+                    MergeState.merge();
+                }
+            }
+        }
+
+        VerticalLayout {
+            TabWidget {
+                current-index <=> root.tab;
+                Tab {
+                    title: "Split";
+                    SplitPage { }
+                }
+
+                Tab {
+                    title: "Merge";
+                    MergePage { }
+                }
+            }
+
+            if JobState.running: HorizontalLayout {
+                padding: 10px;
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 6px;
+                    Label {
+                        text: JobState.cancelling ? "Cancelling..." : JobState.text;
+                        overflow: elide;
+                    }
+
+                    ProgressIndicator {
+                        progress: JobState.fraction;
+                    }
+                }
+
+                Button {
+                    text: "Cancel";
+                    enabled: !JobState.cancelling;
+                    clicked => {
+                        JobState.cancel();
+                    }
+                }
+            }
+        }
+
     }
 
     if SummaryDialog.open: SummarySheet { }
     if NameDialog.open: NameSheet { }
     if MessageDialog.open: MessageSheet { }
+
+    init => {
+        shortcuts.focus();
+    }
+
+    // A closed dialog leaves nothing focused, which would turn the shortcuts off.
+    changed dialog-open => {
+        if (!root.dialog-open) {
+            shortcuts.focus();
+        }
+    }
 }

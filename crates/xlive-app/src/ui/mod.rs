@@ -3,6 +3,7 @@
 
 mod app;
 mod files;
+mod levels;
 mod merge_tab;
 mod message;
 mod player;

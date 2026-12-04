@@ -308,6 +308,13 @@ fn about(app: &App) {
         &format!(
             "{APP_DISPLAY_NAME} {}\n\n\
              Splits and merges X-Live multitrack sessions.\n\n\
+             Keyboard shortcuts:\n\
+             Space: play or pause\n\
+             Up and Down: solo the channel above or below\n\
+             Ctrl+O: choose the source (Split) or add files (Merge)\n\
+             F5: read the source again\n\
+             Ctrl+Enter: split or merge\n\
+             Esc: close a dialog\n\n\
              Based on X32Xlive_Wav and X32Wav_Xlive by Patrick-Gilles Maillot.\n\
              Interface made with Slint (https://slint.dev).\n\n\
              Free software under the GNU GPL, version 3 or later, with no warranty.",
