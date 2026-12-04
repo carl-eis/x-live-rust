@@ -45,6 +45,10 @@ pub struct SplitConfig {
     pub skip_silent: bool,
     pub silence_dbfs: f64,
     pub markers: bool,
+    /// TPDF dither when writing 16 or 8 bits.
+    pub dither: bool,
+    /// Write a REAPER project for each session.
+    pub reaper: bool,
     /// Always [`MAX_CHANNELS`] entries after loading.
     pub channels: Vec<ChannelSetup>,
     /// Name of the chosen preset, or empty.
@@ -61,6 +65,8 @@ impl Default for SplitConfig {
             skip_silent: true,
             silence_dbfs: -70.0,
             markers: true,
+            dither: true,
+            reaper: false,
             channels: vec![ChannelSetup::default(); MAX_CHANNELS],
             preset: String::new(),
         }
@@ -277,6 +283,8 @@ mod tests {
         );
         let split = store.load().unwrap().split;
         assert_eq!((split.bits, split.channels.len()), (24, MAX_CHANNELS));
+        // Settings from before dither existed get the default.
+        assert!(split.dither && !split.reaper);
         assert_eq!(split.channels[0].name, "Kick");
         assert!(split.channels[0].extract);
     }

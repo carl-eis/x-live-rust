@@ -1,5 +1,6 @@
 //! Turns a session into stereo audio for listening: reads the takes from any position, mixes the
-//! chosen channels to two and changes the sample rate to the sound card's.
+//! chosen channels to two and changes the sample rate to the sound card's. Also finds the level of
+//! each channel, so the user can see which channels hold anything.
 //!
 //! There is no sound card code here; the app plays what [`Renderer::render`] gives.
 
@@ -101,6 +102,81 @@ impl Mix {
     }
 }
 
+/// The peak of each channel of a session, or of the part of it that was read.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Levels {
+    /// The highest absolute X-Live sample value of each channel.
+    pub peaks: Vec<u32>,
+    /// Every frame was read, so the peaks are exact. Otherwise the real peaks may be higher.
+    pub complete: bool,
+}
+
+impl Levels {
+    fn new(channels: usize) -> Self {
+        Self {
+            peaks: vec![0; channels],
+            complete: false,
+        }
+    }
+
+    /// Takes in interleaved samples of all channels.
+    fn add(&mut self, samples: &[i32]) {
+        let channels = self.peaks.len().max(1);
+        for frame in samples.chunks_exact(channels) {
+            for (peak, &sample) in self.peaks.iter_mut().zip(frame) {
+                *peak = (*peak).max(sample.unsigned_abs());
+            }
+        }
+    }
+
+    /// Raises the peaks to those in `peaks`, and returns whether any changed.
+    pub fn raise(&mut self, peaks: &[u32]) -> bool {
+        let mut changed = false;
+        for (peak, &other) in self.peaks.iter_mut().zip(peaks) {
+            if other > *peak {
+                *peak = other;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+/// Frames read at each place by [`scan_levels`].
+const SCAN_FRAMES: usize = 4096;
+
+/// Finds the level of each channel quickly: reads all of a session up to `reads` times
+/// [`SCAN_FRAMES`] frames long, or that many evenly spaced pieces of a longer one. Returns `None`
+/// if `cancelled` says so before the end.
+pub fn scan_levels(
+    session: &Session,
+    reads: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<Option<Levels>> {
+    let mut audio = SessionAudio::new(session);
+    let mut levels = Levels::new(audio.channels);
+    let wanted = (reads * SCAN_FRAMES) as u64;
+    let complete = audio.frames <= wanted;
+    let starts: Vec<u64> = if complete {
+        (0..audio.frames).step_by(SCAN_FRAMES).collect()
+    } else {
+        let count = reads.max(1) as u64;
+        let last = audio.frames - SCAN_FRAMES as u64;
+        (0..count).map(|i| i * last / (count - 1).max(1)).collect()
+    };
+    let mut samples = Vec::new();
+    for start in starts {
+        if cancelled() {
+            return Ok(None);
+        }
+        samples.clear();
+        audio.read(start, SCAN_FRAMES, &mut samples)?;
+        levels.add(&samples);
+    }
+    levels.complete = complete;
+    Ok(Some(levels))
+}
+
 /// Reads a session's audio from any frame, across takes.
 #[derive(Debug)]
 struct SessionAudio {
@@ -187,6 +263,8 @@ pub struct Renderer {
     position: f64,
     samples: Vec<i32>,
     mixed: Vec<[f32; 2]>,
+    /// Of everything read so far.
+    levels: Levels,
 }
 
 impl Renderer {
@@ -199,7 +277,13 @@ impl Renderer {
             position: 0.0,
             samples: Vec::new(),
             mixed: Vec::new(),
+            levels: Levels::new(usize::from(session.log.channels).max(1)),
         }
+    }
+
+    /// The peak of each channel in what was played so far.
+    pub fn peaks(&self) -> &[u32] {
+        &self.levels.peaks
     }
 
     pub fn set_mix(&mut self, mix: Mix) {
@@ -229,6 +313,7 @@ impl Renderer {
         let needed = (count as f64 * self.ratio).ceil() as usize + 2;
         self.samples.clear();
         let read = self.audio.read(first, needed, &mut self.samples)?;
+        self.levels.add(&self.samples);
         self.mixed.clear();
         self.mix.apply(&self.samples, &mut self.mixed);
 
@@ -377,6 +462,66 @@ mod tests {
 
         renderer.seek(99_999);
         assert_eq!(renderer.render(100, &mut out).unwrap(), 0);
+    }
+
+    /// The real peak of each channel of the fixture.
+    fn true_peaks(fixture: &SessionFixture) -> Vec<u32> {
+        let frames = fixture.log().frames;
+        (0..fixture.channels)
+            .map(|channel| {
+                (0..frames)
+                    .map(|frame| SessionFixture::sample(channel, frame).unsigned_abs())
+                    .max()
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn levels_of_a_short_session_are_exact() {
+        let fixture = SessionFixture {
+            take_blocks: vec![2, 1],
+            ..SessionFixture::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::open(&fixture.write(dir.path())).unwrap();
+        let levels = scan_levels(&session, 64, &|| false).unwrap().unwrap();
+        assert!(levels.complete);
+        assert_eq!(levels.peaks, true_peaks(&fixture));
+        assert_eq!(scan_levels(&session, 64, &|| true).unwrap(), None);
+    }
+
+    #[test]
+    fn levels_of_a_long_session_are_a_sample() {
+        // 8 channels of 1024 frames per block: 40960 frames, read 3 times 4096.
+        let fixture = SessionFixture {
+            take_blocks: vec![30, 10],
+            ..SessionFixture::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::open(&fixture.write(dir.path())).unwrap();
+        let levels = scan_levels(&session, 3, &|| false).unwrap().unwrap();
+        assert!(!levels.complete);
+        // The last piece ends at the last frame, which holds the highest value of each channel.
+        assert_eq!(levels.peaks, true_peaks(&fixture));
+
+        let mut lower = Levels {
+            peaks: vec![0, u32::MAX],
+            complete: false,
+        };
+        assert!(lower.raise(&[5, 5]));
+        assert_eq!(lower.peaks, [5, u32::MAX]);
+        assert!(!lower.raise(&[5, 5]));
+    }
+
+    #[test]
+    fn the_renderer_measures_what_it_plays() {
+        let fixture = SessionFixture::default();
+        let (_dir, mut renderer) = renderer(&fixture, 48000, 0);
+        assert!(renderer.peaks().iter().all(|&p| p == 0));
+        let mut out = Vec::new();
+        while renderer.render(500, &mut out).unwrap() > 0 {}
+        assert_eq!(renderer.peaks(), true_peaks(&fixture));
     }
 
     #[test]
