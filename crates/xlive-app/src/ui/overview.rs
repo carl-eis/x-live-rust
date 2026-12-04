@@ -1,5 +1,7 @@
 //! The waveforms: the seek bar of the player, and one in each channel row. One scan of a session
-//! feeds them and the level meters.
+//! feeds them and the level meters. The rows' waveforms are drawn on another thread too, so the
+//! window stays responsive while a scan refines them; until a recording's are drawn, its rows show
+//! that they are loading.
 //!
 //! The scan reads the session the levels show (the open recording) on another thread, coarse to fine, and sends what it has to the UI thread a few times a
 //! second. Overviews are kept for the run of the app, so a session is only read once.
@@ -36,6 +38,12 @@ pub(crate) struct OverviewState {
     wave_size: (usize, usize),
     /// One image per channel, for the rows.
     waves: Rc<VecModel<Image>>,
+    /// The session `waves` were drawn from, or `None` while the open one's aren't drawn yet.
+    waves_of: Option<PathBuf>,
+    /// The rows' waveforms are being drawn on another thread.
+    drawing: bool,
+    /// They must be drawn again when that is done: something changed meanwhile.
+    draw_again: bool,
 }
 
 /// Wires the size callbacks. Called once.
@@ -172,11 +180,16 @@ fn send(folder: PathBuf, overview: Overview, last: bool) {
 
 /// An image to be coloured by the UI: white, with the mask as its alpha.
 fn image(mask: &[u8], width: usize, height: usize) -> Image {
+    Image::from_rgba8(pixels(mask, width, height))
+}
+
+/// The pixels of [`image`], which can be made on any thread.
+fn pixels(mask: &[u8], width: usize, height: usize) -> SharedPixelBuffer<Rgba8Pixel> {
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width as u32, height as u32);
     for (pixel, &alpha) in buffer.make_mut_slice().iter_mut().zip(mask) {
         *pixel = Rgba8Pixel::new(255, 255, 255, alpha);
     }
-    Image::from_rgba8(buffer)
+    buffer
 }
 
 fn found(app: &App, folder: &Path) -> Option<Overview> {
@@ -202,25 +215,74 @@ pub(crate) fn draw_seek(app: &App) {
     ui.global::<PlayerState>().set_waveform(picture);
 }
 
-/// Draws each row's waveform from the overview of the session the levels show.
+/// Draws each row's waveform from the overview of the session the levels show, on another thread.
+/// Until a session's are drawn, its rows show that they are loading.
 pub(crate) fn draw_waves(app: &App) {
-    let (width, height) = app.split.overview.borrow().wave_size;
-    let overview = levels::shown(app).and_then(|folder| found(app, &folder));
-    let images: Vec<Image> = match overview {
-        Some(overview) if width > 0 && height > 0 => (0..overview.channels())
-            .map(|channel| {
-                let mask = overview::render_mask(&overview, &[channel], width, height);
-                image(&mask, width, height)
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-    let waves = app.split.overview.borrow().waves.clone();
-    if waves.row_count() == images.len() {
-        for (index, picture) in images.into_iter().enumerate() {
-            waves.set_row_data(index, picture);
+    let folder = levels::shown(app);
+    let overview = folder.as_ref().and_then(|folder| found(app, folder));
+    let mut state = app.split.overview.borrow_mut();
+    // Another session's waveforms aren't shown on this one's rows, not even for a moment.
+    let clear = (state.waves_of != folder).then(|| state.waves.clone());
+    if clear.is_some() {
+        state.waves_of = None;
+    }
+    let loading = folder.is_some() && state.waves_of.is_none();
+    let (width, height) = state.wave_size;
+    if state.drawing {
+        state.draw_again = true;
+    }
+    let ready = overview.filter(|_| width > 0 && height > 0 && !state.drawing);
+    if let Some(overview) = ready
+        && let Some(folder) = folder
+    {
+        state.drawing = true;
+        thread::spawn(move || {
+            let masks: Vec<_> = (0..overview.channels())
+                .map(|channel| {
+                    let mask = overview::render_mask(&overview, &[channel], width, height);
+                    pixels(&mask, width, height)
+                })
+                .collect();
+            on_ui_thread(move |app| waves_drawn(app, folder, masks));
+        });
+    }
+    drop(state);
+    if let Some(waves) = clear
+        && waves.row_count() > 0
+    {
+        waves.set_vec(Vec::new());
+    }
+    if let Some(ui) = app.ui() {
+        ui.global::<SplitState>().set_waves_loading(loading);
+    }
+}
+
+/// Shows the rows' waveforms drawn from the session in `folder`, if it is still the one shown, and
+/// draws them again if something changed meanwhile.
+fn waves_drawn(app: &App, folder: PathBuf, masks: Vec<SharedPixelBuffer<Rgba8Pixel>>) {
+    let current = levels::shown(app).as_ref() == Some(&folder);
+    let (waves, again) = {
+        let mut state = app.split.overview.borrow_mut();
+        state.drawing = false;
+        if current {
+            state.waves_of = Some(folder);
         }
-    } else {
-        waves.set_vec(images);
+        (state.waves.clone(), std::mem::take(&mut state.draw_again))
+    };
+    if current {
+        if waves.row_count() == masks.len() {
+            for (index, mask) in masks.into_iter().enumerate() {
+                waves.set_row_data(index, Image::from_rgba8(mask));
+            }
+        } else {
+            waves.set_vec(masks.into_iter().map(Image::from_rgba8).collect::<Vec<_>>());
+        }
+    }
+    if again {
+        draw_waves(app);
+    } else if let Some(ui) = app.ui() {
+        let loading =
+            levels::shown(app).is_some() && app.split.overview.borrow().waves_of.is_none();
+        ui.global::<SplitState>().set_waves_loading(loading);
     }
 }
